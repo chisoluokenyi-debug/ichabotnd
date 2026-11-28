@@ -1,6 +1,6 @@
 # ICHA AI Studio
 
-A separate Node.js web application hosted from the `studio/` folder. It does not change the existing ICHA BOT application.
+A standalone Node.js web application hosted from the `studio/` folder. It is separate from the existing ICHA BOT application.
 
 ## Render service
 
@@ -13,69 +13,74 @@ A separate Node.js web application hosted from the `studio/` folder. It does not
 - Public status endpoint: `/api/status`
 - Non-billable provider diagnostics: `/api/provider-check`
 
-## Current implementation status
+## Implemented
 
-The deployed code currently contains a public landing page, a health endpoint, a configuration-status endpoint, and non-billable Replicate/ElevenLabs credential checks.
+- Public studio preview and informational pages.
+- Appwrite-backed customer registration, email/password sign-in, sign-out, session checks and password recovery.
+- HttpOnly, Secure, SameSite=Lax first-party session cookie.
+- Customer profile provisioning in the separate `icha_customer_profiles` table.
+- Customer profile rows are readable by the owning user but wallet credits are server-managed and not customer-editable.
+- Wallet balance display and Paystack **test-mode only** checkout.
+- Server-side payment verification and transactional/idempotent wallet crediting.
+- Random first-party browser token and one-way hashed device-reuse signal for assessing repeat free-trial account use.
+- Non-billable Replicate and ElevenLabs connection checks.
 
-The following features are **not implemented or enabled yet**:
-- Appwrite-backed customer registration and login
-- Customer profile and credit ledger
-- Manual payment submission and admin approval
-- Admin dashboard and protected admin authorization
-- Video generation jobs and result storage
-- Voice generation or voice cloning workflows
-- Credit charging, refunds, quotas, and audit logs
+## Not ready for customer launch
 
-Do not advertise these unfinished features as available. Provider credentials passing a connection check does not mean generation is implemented or free. Generation must remain disabled until authentication, payment/credit controls, usage limits, consent, and provider-cost safeguards are implemented and tested.
+The following remain disabled or incomplete:
+- AI image, video, voice and voice-cloning generation.
+- Activation and enforcement of the planned two-lifetime-free-video offer. Device recognition is a risk signal, not proof of identity, and is not yet connected to a generation eligibility decision.
+- Durable generation usage ledger, atomic monthly budget reservations and provider cost ceilings.
+- Customer generation jobs, project history and completed-output storage.
+- Live Paystack payments and collection of real customer funds.
+
+The public status endpoint intentionally reports generation as disabled, the free-video offer as inactive, and the ₦4,000 monthly AI budget as not enforced. Do not change these safeguards until the missing controls are implemented and end-to-end tested.
 
 ## Database choice: Appwrite
 
-This project uses **Appwrite**, not Supabase. The previous Supabase setup instructions have been removed to avoid configuring the wrong backend.
+This project uses **Appwrite**, not Supabase. The application expects the Appwrite database and existing customer table to be configured in Render environment variables. The app provisions its separate customer-profile, wallet-transaction and trial-device tables using the server API key when the required permissions are available.
 
-The Appwrite project already created for this application is expected to contain the `icha_ai_database` database and a `customers` table. Confirm the actual table ID and column keys in Appwrite Console before implementing database writes. A table's display name is not guaranteed to be its table ID.
+The existing `customers` table is left untouched. Do not create duplicate customer tables or modify existing customer records to work around configuration errors.
 
-### Required server configuration for the future Appwrite integration
+### Required server configuration
 
-Set these values in Render Environment Variables only after confirming the exact values in Appwrite Console:
+Configure these values in Render Environment Variables only:
 
 - `APPWRITE_ENDPOINT` — Appwrite API endpoint for the project's region, ending in `/v1`
 - `APPWRITE_PROJECT_ID` — Appwrite project ID
-- `APPWRITE_DATABASE_ID` — database ID for `icha_ai_database`
-- `APPWRITE_CUSTOMERS_TABLE_ID` — exact table ID for the existing customers table
-- `APPWRITE_API_KEY` — server-only Appwrite API key with only the scopes required by implemented server routes
-- `ADMIN_EMAIL` — exact owner email used for the protected admin allowlist
+- `APPWRITE_DATABASE_ID` — database ID for the ICHA AI Studio database
+- `APPWRITE_CUSTOMERS_TABLE_ID` — exact table ID for the existing customers table used by diagnostics
+- `APPWRITE_API_KEY` — server-only Appwrite API key with only the scopes required by the implemented server routes
+- `ADMIN_EMAIL` — reserved for a future protected admin workflow; no public admin workflow should be assumed active
+- `PAYSTACK_SECRET_KEY` — test secret only; the application accepts only a key beginning with `sk_test_`
 
-The Appwrite API key is a secret. Never put it in browser code, commit it to GitHub, or send it in chat. Do not grant broad database/schema-management scopes to a runtime key. The integration should use user JWTs for customer-scoped operations and reserve a narrowly scoped server key for trusted admin operations.
-
-### Existing customer table
-
-The expected existing columns recorded during setup are:
-
-- `user_id` — required Varchar
-- `full_name` — required Varchar
-- `email` — required Varchar
-- `status` — required Varchar, default `pending`
-- `credits` — required Integer, default `0`
-- `created_at` — required DateTime
-
-Additional payment columns were discussed but their exact names and types have not yet been verified. Do not write payment data until the actual schema is confirmed. Do not create another table or upgrade the Appwrite plan just for this step.
-
-## Provider configuration
-
-Keep provider keys in Render Environment Variables only:
+Keep provider credentials in Render Environment Variables:
 
 - `REPLICATE_API_TOKEN` — Replicate API token
 - `ELEVENLABS_API_KEY` — ElevenLabs API key
 
-The existing provider-check route makes account/profile requests only. It does not create video or audio and does not consume generation credits.
+Never put any secret in browser code, commit secrets to GitHub, or send them in chat. Do not grant broad database/schema-management scopes to a runtime key.
 
-## Safety and release requirements
+## Payment and wallet safeguards
+
+- Paystack remains restricted to test mode; never collect real funds with this deployment.
+- The server verifies the payment reference, amount, currency and owning account before crediting.
+- A transactional receipt row prevents duplicate wallet credits on repeated callbacks or webhooks.
+- Customer profile rows are read-only to the customer; wallet balances are changed only by trusted server-side operations.
+- Test checkout must be exercised with Paystack test credentials before any live-payment launch is considered.
+
+## Free-trial and device safeguards
+
+The app stores a random first-party device token as an HttpOnly cookie and stores only a one-way hash in the Appwrite trial-device table. This is a limited abuse-risk signal: it is not a reliable proof of a unique person, and cookie deletion, another browser or another device can change the signal. Do not automatically reject legitimate customers solely on this basis. The free-trial offer remains inactive until durable eligibility, usage metering, review and abuse-handling rules are implemented and tested.
+
+## Release requirements
 
 Before enabling any paid or public generation:
-- Verify customer identity from an Appwrite session/JWT on the server; never trust a user ID supplied by the browser.
-- Enforce customer-specific permissions and an explicit server-side admin allowlist.
-- Verify bank transfers in the business account before approval; never approve from a screenshot alone.
-- Make credit deduction and payment approval atomic and idempotent.
-- Add request quotas, provider spend limits, job status tracking, failure handling, and audit logs.
+- Verify customer identity from an Appwrite session on the server; never trust a user ID supplied by the browser.
+- Keep customer profile and wallet balance writes server-only.
+- Enforce customer-specific permissions and a verified admin allowlist for any future admin routes.
+- Make payment approval, credit changes and usage reservations atomic and idempotent.
+- Add request quotas, provider spend limits, job status tracking, failure handling and audit logs.
 - Require explicit, documented speaker consent for voice cloning and block unauthorized impersonation.
-- Keep generation disabled until end-to-end tests pass.
+- Test registration, login, logout, password recovery, wallet test checkout, payment callbacks, duplicate webhooks and failure paths.
+- Keep generation and live payments disabled until the complete end-to-end release checklist passes.
