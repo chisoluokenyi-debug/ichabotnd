@@ -547,6 +547,12 @@ async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, promp
     error.statusCode = 409; throw error;
   }
   const now = new Date().toISOString();
+  const existingMonthSlots = await Promise.all(Array.from({ length: 4 }, (_, slot) => usageGetRow(MONTHLY_BUDGET_TABLE_ID, "b_" + monthKey.replace("-", "") + "_" + slot)));
+  const alreadyReservedNgn = existingMonthSlots.filter(Boolean).reduce((sum, slot) => sum + Number(slot.reserved_ngn || 0), 0);
+  if (alreadyReservedNgn + VIDEO_RESERVE_NGN > MONTHLY_AI_BUDGET_NGN) {
+    const error = new Error("The shared ₦3,000 AI budget for this month is already reserved. Please try again next month.");
+    error.statusCode = 429; throw error;
+  }
   for (let slotNumber = 0; slotNumber < Math.floor(MONTHLY_AI_BUDGET_NGN / VIDEO_RESERVE_NGN); slotNumber++) {
     const budgetSlotRowId = "b_" + monthKey.replace("-", "") + "_" + slotNumber;
     const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
@@ -645,7 +651,7 @@ app.get("/api/video/usage", async (req, res) => {
     const monthKey = currentMonthKey();
     const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
     const [slots, claim] = await Promise.all([
-      Promise.all(Array.from({ length: Math.floor(MONTHLY_AI_BUDGET_NGN / VIDEO_RESERVE_NGN) }, (_, slot) => usageGetRow(MONTHLY_BUDGET_TABLE_ID, "b_" + monthKey.replace("-", "") + "_" + slot))),
+      Promise.all(Array.from({ length: 4 }, (_, slot) => usageGetRow(MONTHLY_BUDGET_TABLE_ID, "b_" + monthKey.replace("-", "") + "_" + slot))),
       usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId)
     ]);
     const reserved = slots.filter(Boolean).reduce((sum, slot) => sum + Number(slot.reserved_ngn || 0), 0);
