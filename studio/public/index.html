@@ -269,9 +269,7 @@ body.is-authenticated #site-menu-toggle{display:block!important}
             <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="image"><strong>AI Image Studio</strong><small>Create images from text prompts.</small><span class="dashboard-action-label">Open Image Studio →</span></button>
           </div>
         </section>
-        <section class="dashboard-panel" data-dashboard-panel="image" hidden>
-          <h3>AI Image Studio</h3><p>Image generation is not enabled yet. This section will be available when the image provider and safe usage limits are ready.</p><span class="dashboard-coming">Coming soon — no charge will be made</span>
-        </section>
+        <section class="dashboard-panel" data-dashboard-panel="image" hidden><h3>AI Image Studio</h3><p>Create original images from a written description.</p><div class="status">₦200 per generated image.</div><label for="image-prompt">Describe your image</label><textarea id="image-prompt" rows="4" maxlength="1000" placeholder="Describe the image you want..." style="display:block;width:100%;margin:8px 0 14px;padding:12px;border:1px solid #ffffff30;border-radius:9px;background:#0b1220;color:white"></textarea><button class="btn" type="button" disabled>Image generation is being connected</button><p role="status">Generation is not active yet. No wallet deduction will occur.</p></section>
         <section class="dashboard-panel" data-dashboard-panel="video" hidden>
           <h3>Create your free AI video</h3>
           <p>Every customer can claim one free video for lifetime use. After that, each image-to-video generation costs NGN 765 from the wallet. There is no monthly video-count limit. The NGN 3,000 monthly site-maintenance fee is separate.</p>
@@ -287,9 +285,7 @@ body.is-authenticated #site-menu-toggle{display:block!important}
           </form>
           <p id="video-message" role="status" aria-live="polite" style="color:#aab6ca"></p>
         </section>
-        <section class="dashboard-panel" data-dashboard-panel="voice" hidden>
-          <h3>Voice studio</h3><p>Voice generation and voice cloning are not enabled yet. Voice cloning will require the speaker’s consent.</p><span class="dashboard-coming">Coming soon</span>
-        </section>
+        <section class="dashboard-panel" data-dashboard-panel="voice" hidden><h3>Voice Studio</h3><p>Turn text into spoken audio.</p><div class="status">Speech: ₦150 per 1,000 characters. Voice clone setup: ₦1,500.</div><label for="voice-text">Text to speak</label><textarea id="voice-text" rows="5" maxlength="5000" placeholder="Type or paste your text..." style="display:block;width:100%;margin:8px 0 14px;padding:12px;border:1px solid #ffffff30;border-radius:9px;background:#0b1220;color:white"></textarea><label for="voice-language">Language</label><select id="voice-language" style="display:block;width:100%;margin:8px 0 14px;padding:12px;border:1px solid #ffffff30;border-radius:9px;background:#0b1220;color:white"><option value="auto">Auto detect</option><option value="en">English</option><option value="ha">Hausa</option><option value="yo">Yoruba</option><option value="ig">Igbo</option><option value="pcm">Nigerian Pidgin</option><option value="fr">French</option><option value="ar">Arabic</option><option value="es">Spanish</option></select><button class="btn" type="button" disabled>Voice generation is being connected</button><p role="status">Generation is not active yet. No wallet deduction will occur.</p><p>Voice cloning requires the speaker’s explicit permission and must only be used for voices you own or are authorized to clone.</p></section>
         <section class="dashboard-panel" data-dashboard-panel="content" hidden>
           <h3>AI Content</h3><p>AI content creation tools are planned for captions, scripts and creator content.</p><span class="dashboard-coming">Coming soon</span>
         </section>
