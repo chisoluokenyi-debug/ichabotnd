@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#090d18">
 <meta name="robots" content="index,follow,max-image-preview:large">
-<meta name="description" content="Create a free 6-second 480P AI video with ICHA AI Studio. One lifetime free video per account, protected by a ₦3,000 monthly AI budget.">
+<meta name="description" content="Animate your image into a 6-second AI video with a text prompt in ICHA AI Studio. One lifetime free video per account, protected by a ₦3,000 monthly AI budget.">
 <link rel="canonical" href="https://studio.tanphat.shop/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ICHA AI Studio">
@@ -267,11 +267,15 @@ header.wrap{visibility:visible}
         </section>
         <section class="dashboard-panel" data-dashboard-panel="video" hidden>
           <h3>Create your free AI video</h3>
-          <p>Every customer can claim one free video for lifetime use. Videos are 6 seconds at 480P. The shared monthly AI budget is limited to ₦3,000, so availability can pause when this month's budget is reserved.</p>
+          <p>Every customer can claim one free video for lifetime use. Upload an image, add a text prompt and generate a 6-second video. The shared monthly AI budget is limited to ₦3,000; image-to-video reserves ₦2,500 per generation.</p>
           <div id="video-usage-status" role="status" aria-live="polite" class="status">Checking free video and monthly availability…</div>
           <form id="video-form">
-            <label for="video-prompt">Describe the video you want to create</label>
-            <textarea id="video-prompt" required minlength="10" maxlength="1000" rows="5" placeholder="Example: A cinematic shot of a small fishing boat moving across a calm lake at sunrise, gentle camera movement…" style="display:block;width:100%;margin:8px 0 14px;padding:12px;border-radius:9px;border:1px solid #ffffff30;background:#0b1220;color:white;font:inherit;resize:vertical"></textarea>
+            <label for="video-image">Upload your image (JPG, PNG or WebP)</label>
+            <input id="video-image" type="file" accept="image/jpeg,image/png,image/webp" required style="display:block;width:100%;margin:8px 0 14px;padding:12px;border:1px solid #ffffff30;border-radius:9px;background:#0b1220;color:white">
+            <img id="video-image-preview" alt="Selected image preview" hidden style="max-width:100%;max-height:260px;object-fit:contain;border-radius:12px;margin:0 0 14px">
+            <label for="video-prompt">Add text: what should happen in the video?</label>
+            <textarea id="video-prompt" required minlength="10" maxlength="1000" rows="5" placeholder="Example: The person smiles, looks at the camera and waves gently. Slow cinematic camera movement…" style="display:block;width:100%;margin:8px 0 14px;padding:12px;border-radius:9px;border:1px solid #ffffff30;background:#0b1220;color:white;font:inherit;resize:vertical"></textarea>
+            <p style="color:#aab6ca;font-size:13px">Your image becomes the opening frame. The AI follows your text to animate it into a 6-second video. Only upload images you own or have permission to animate.</p>
             <button class="btn" type="submit" id="video-generate-btn">Generate my free video</button>
           </form>
           <p id="video-message" role="status" aria-live="polite" style="color:#aab6ca"></p>
@@ -313,7 +317,7 @@ header.wrap{visibility:visible}
   <section class="hero wrap">
     <span class="eyebrow">✦ AI video studio · available now</span>
     <h1>Create your next video with <span class="gradient">ICHA AI Studio.</span></h1>
-    <p class="lead">Sign up to claim one free 6-second 480P AI video for lifetime use. Video availability is protected by a strict ₦3,000 monthly AI budget. Image, voice and paid wallet services remain limited or in preparation.</p>
+    <p class="lead">Sign up to claim one free image-to-video generation for lifetime use. Upload an image, add a prompt and animate it into a 6-second video. The shared monthly AI budget is capped at ₦3,000.</p>
     <div class="actions"><a class="btn" href="#tools">Explore AI tools</a><a class="btn secondary" href="#how">Launch information</a></div>
     <div class="preview">
       <div class="preview-top"><div class="dots"><i></i><i></i><i></i></div><span>ICHA AI Studio / Creative workspace</span><span>Video available</span></div>
@@ -329,9 +333,9 @@ header.wrap{visibility:visible}
     <h2 class="section-title">Create with ICHA AI Studio</h2>
     <p class="section-lead">Start with your one lifetime free AI video.</p>
     <div class="status" id="setup-status">Checking studio setup…</div>
-    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free 6-second 480P video per customer account for lifetime use. Each video reserves ₦750 from the shared ₦3,000 UTC-month AI budget, allowing up to four budget reservations per month. The offer pauses when the monthly budget is fully reserved. Image and voice generation are not yet enabled. Paystack remains in test mode; do not send real money.</p>
+    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free image-to-video generation per customer account for lifetime use. Each generation reserves ₦2,500 from the shared ₦3,000 UTC-month AI budget. The offer pauses when this month’s budget is reserved. Voice generation and cloning are not yet enabled. Paystack remains in test mode; do not send real money.</p>
     <div class="feature-grid">
-      <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: create one free 6-second 480P video after signing in, subject to the monthly budget.</p></article>
+      <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: upload an image, describe the movement and generate a 6-second video after signing in, subject to the monthly budget.</p></article>
       <article class="feature"><div class="icon">♫</div><h3>Voice studio</h3><p>Planned. Voice cloning will require clear, documented permission from the speaker.</p></article>
       <article class="feature"><div class="icon">文</div><h3>Multilingual content</h3><p>Planned tools for creators and businesses reaching audiences in Nigeria and worldwide.</p></article>
     </div>
@@ -477,32 +481,48 @@ async function refreshProjects(){
   });
  }catch(e){list.textContent=e.message;}
 }
+const videoImageInput=document.getElementById("video-image");
+const videoImagePreview=document.getElementById("video-image-preview");
+videoImageInput.addEventListener("change",()=>{
+ const file=videoImageInput.files&&videoImageInput.files[0];
+ if(!file){videoImagePreview.hidden=true;videoImagePreview.removeAttribute("src");return;}
+ if(!/^image\/(jpeg|png|webp)$/.test(file.type)){videoImageInput.value="";videoImagePreview.hidden=true;authNotice("Choose a JPG, PNG or WebP image.",true);return;}
+ const reader=new FileReader();reader.onload=()=>{videoImagePreview.src=String(reader.result);videoImagePreview.hidden=false;};reader.readAsDataURL(file);
+});
+async function compressVideoImage(file){
+ const source=await new Promise((resolve,reject)=>{
+  const reader=new FileReader();reader.onerror=()=>reject(new Error("Could not read the selected image."));
+  reader.onload=()=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error("This image could not be opened."));img.src=String(reader.result);};reader.readAsDataURL(file);
+ });
+ const scale=Math.min(1,1024/Math.max(source.width,source.height));
+ const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(source.width*scale));canvas.height=Math.max(1,Math.round(source.height*scale));
+ const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Image processing is not available in this browser.");
+ ctx.drawImage(source,0,0,canvas.width,canvas.height);
+ let data=canvas.toDataURL("image/jpeg",0.82);if(data.length>880000)data=canvas.toDataURL("image/jpeg",0.68);
+ if(data.length>900000)throw new Error("This image is too large. Please choose a smaller image.");return data;
+}
 document.getElementById("video-form").addEventListener("submit",async event=>{
  event.preventDefault();
- const prompt=document.getElementById("video-prompt").value.trim(),button=document.getElementById("video-generate-btn"),message=document.getElementById("video-message");
- if(prompt.length<10){message.textContent="Please describe your video in at least 10 characters.";return;}
- button.disabled=true;button.textContent="Starting video…";message.textContent="Securing your lifetime free video and monthly budget reservation…";
+ const prompt=document.getElementById("video-prompt").value.trim(),file=videoImageInput.files&&videoImageInput.files[0],button=document.getElementById("video-generate-btn"),message=document.getElementById("video-message");
+ if(!file){message.textContent="Please upload an image first.";return;}
+ if(prompt.length<10){message.textContent="Please describe the video in at least 10 characters.";return;}
+ button.disabled=true;button.textContent="Preparing image…";message.textContent="Compressing your image securely…";
  try{
-  const r=await fetch("/api/video/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
+  const imageData=await compressVideoImage(file);
+  button.textContent="Starting video…";message.textContent="Securing your lifetime free video and ₦2,500 monthly budget reservation…";
+  const r=await fetch("/api/video/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,imageData})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not start video generation.");
-  message.textContent=d.message||"Your video request has started.";
+  message.textContent=d.message||"Your image-to-video request has started.";
   await refreshProjects();await refreshVideoUsage();
   if(d.jobId){
-   const tab=document.querySelector('[data-dashboard-tab="projects"]');if(tab)tab.click();
-   let attempts=0;
-   const poll=async()=>{
-    attempts++;
-    await refreshProjects();
-    const rr=await fetch("/api/video/jobs/"+encodeURIComponent(d.jobId),{credentials:"same-origin"});
-    const jj=await rr.json().catch(()=>({}));
+   const tab=document.querySelector('[data-dashboard-tab="projects"]');if(tab)tab.click();let attempts=0;
+   const poll=async()=>{attempts++;await refreshProjects();const rr=await fetch("/api/video/jobs/"+encodeURIComponent(d.jobId),{credentials:"same-origin"});const jj=await rr.json().catch(()=>({}));
     if(rr.ok&&["succeeded","failed","canceled"].includes(jj.status)){message.textContent=jj.status==="succeeded"?"Your video is ready in My Projects.":(jj.error||"The video could not be completed. Your free allowance can be retried.");await refreshVideoUsage();return;}
-    if(attempts<60)setTimeout(poll,12000);
-    else message.textContent="Your video is still processing. Open My Projects and refresh later.";
-   };
+    if(attempts<60)setTimeout(poll,12000);else message.textContent="Your video is still processing. Open My Projects and refresh later.";};
    setTimeout(poll,12000);
   }
  }catch(e){message.textContent=e.message;await refreshVideoUsage();}
- finally{await refreshVideoUsage();}
+ finally{await refreshVideoUsage();button.disabled=false;button.textContent="Generate my free video";}
 });
 document.getElementById("refresh-projects-btn").addEventListener("click",refreshProjects);
 
