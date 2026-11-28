@@ -27,7 +27,7 @@ A standalone Node.js web application hosted from the `studio/` folder. It is sep
 - Replicate MiniMax H3 Lite text-to-video generation: 6 seconds at 480P.
 - One lifetime free video claim per account and recognized first-party browser token, enforced by unique Appwrite records.
 - Durable Appwrite generation ledger, job status polling and customer-owned project history.
-- Strict monthly budget slots: five reservations of ₦600 each, so reservations cannot exceed ₦3,000 in a UTC calendar month.
+- Strict monthly budget slots: four reservations of ₦750 each, so reservations cannot exceed ₦3,000 in a UTC calendar month.
 - Atomic Appwrite transactions that create the free claim, job ledger row and monthly budget slot together.
 
 ## Not ready for customer launch
@@ -39,11 +39,11 @@ The following remain disabled or incomplete:
 - Customer generation jobs, project history and completed-output storage.
 - Live Paystack payments and collection of real customer funds.
 
-The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each video reserves ₦600 in one of five unique monthly budget slots, enforcing a hard ₦3,000 reservation ceiling even under concurrent requests. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
+The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each video reserves ₦750 in one of four unique monthly budget slots, enforcing a hard ₦3,000 reservation ceiling even under concurrent requests. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
 
 The lifetime allowance is enforced per Appwrite account and recognized first-party browser token. The browser token is an abuse signal, not proof of a unique person; clearing cookies or changing browsers/devices can weaken device-based detection. Account-level one-time claims remain durable.
 
-The video model is Replicate's official MiniMax H3 Lite at 480P, 6 seconds. Its published 480P list price is $0.025 per output second (a temporary promotional rate may differ). The server reserves ₦600 per job, a conservative ceiling based on a high exchange-rate assumption and buffer. Review provider invoices and FX rates before changing this reserve or model settings.
+The video model is Replicate's official MiniMax H3 Lite at 480P, 6 seconds. Its published 480P list price is $0.025 per output second (a temporary promotional rate may differ). The server reserves ₦750 per job using the model list price ($0.025 per second at 480P), a stress exchange rate of ₦2,500/USD and a 2x buffer. This permits at most four reservations per UTC month. Review provider invoices and FX rates before changing this reserve or model settings.
 
 ## Database choice: Appwrite
 
