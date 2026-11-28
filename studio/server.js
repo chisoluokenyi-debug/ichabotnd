@@ -886,8 +886,8 @@ app.get("/api/provider-check", async (_req, res) => {
   res.json({
     providers: result,
     allConnected: result.replicate.connected && result.elevenlabs.connected,
-    generationEnabled: false,
-    note: "Connection checks do not generate content or consume generation credits. Customer authentication, voice consent and usage controls are required before public generation."
+    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
+    note: "Provider connectivity is diagnostic only. Video generation is available only when the durable free-claim and monthly budget slot ledger are ready."
   });
 });
 
