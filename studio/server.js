@@ -702,6 +702,29 @@ app.post("/api/video/generate", async (req, res) => {
     return res.status(status).json({ error: error.message || "Could not start video generation safely." });
   }
 });
+app.get("/api/video/jobs", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    if (!usageLedgerReady) return res.status(503).json({ error: "Project history is not ready." });
+    const databaseId = encodeURIComponent(process.env.APPWRITE_DATABASE_ID);
+    const tableId = encodeURIComponent(USAGE_LEDGER_TABLE_ID);
+    const query = JSON.stringify({ method: "equal", column: "user_id", values: [current.account.$id] });
+    const url = appwriteBase() + "/tablesdb/" + databaseId + "/tables/" + tableId + "/rows?" +
+      new URLSearchParams({ "queries[]": query, limit: "25" }).toString();
+    const response = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(12000) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(502).json({ error: "Could not load your projects." });
+    return res.json({ jobs: (body.rows || []).map((row) => ({
+      jobId: row.job_id,
+      prompt: row.prompt,
+      status: row.status,
+      createdAt: row.created_at,
+      outputUrl: row.output_url || "",
+      error: row.error_message || ""
+    })) });
+  } catch (_) { return res.status(503).json({ error: "Could not load your projects." }); }
+});
 app.get("/api/video/jobs/:jobId", async (req, res) => {
   try {
     const current = await requireAccount(req);
@@ -723,7 +746,13 @@ app.get("/api/video/jobs/:jobId", async (req, res) => {
       : Array.isArray(outputValue) ? outputValue.find((item) => typeof item === "string") || "" : "";
     const update = { status, updated_at: new Date().toISOString() };
     if (status === "succeeded" && /^https:\/\//i.test(outputUrl)) update.output_url = outputUrl.slice(0, 2048);
-    if (status === "failed" || status === "canceled") update.error_message = String(prediction.error || "The provider could not complete this video. The conservative budget reservation remains in place.").slice(0, 256);
+    if (status === "failed" || status === "canceled") {
+      update.error_message = String(prediction.error || "The provider could not complete this video. Your budget reservation remains in place for safety; your lifetime free claim has been released so you can retry.").slice(0, 256);
+      const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
+      await fetch(usageTableUrl(FREE_VIDEO_CLAIMS_TABLE_ID) + "/rows/" + encodeURIComponent(claimRowId), {
+        method: "DELETE", headers: usageHeaders(), signal: AbortSignal.timeout(10000)
+      }).then((claimResponse) => { if (!claimResponse.ok && claimResponse.status !== 404) throw new Error("Free claim release failed."); });
+    }
     await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, update);
     return res.json({ jobId, status, outputUrl: update.output_url || job.output_url || "", error: update.error_message || job.error_message || "" });
   } catch (_) { return res.status(503).json({ error: "Could not check this project right now." }); }
