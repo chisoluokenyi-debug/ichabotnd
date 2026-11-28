@@ -34,7 +34,7 @@ The following remain disabled or incomplete:
 - Customer generation jobs, project history and completed-output storage.
 - Live Paystack payments and collection of real customer funds.
 
-The public status endpoint intentionally reports generation as disabled, the free-video offer as inactive, and the ₦4,000 monthly AI budget as not enforced. Do not change these safeguards until the missing controls are implemented and end-to-end tested.
+The public status endpoint intentionally reports generation as disabled, the free-video offer as inactive, and the ₦3,000 monthly AI budget as not enforced. Do not change these safeguards until the missing controls are implemented and end-to-end tested.
 
 ## Database choice: Appwrite
 
