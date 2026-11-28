@@ -793,7 +793,7 @@ app.post("/api/voice/clone", express.raw({ type: ["audio/mpeg", "audio/wav", "au
   try {
     const current = await requireAccount(req);
     if (!current) return res.status(401).json({ error: "Please sign in before cloning a voice." });
-    if (req.headers["x-icha-voice-owner-consent"] !== "true") return res.status(400).json({ error: "Confirm that this is your own voice and that you authorize its cloning." });
+    if (req.headers["x-icha-voice-owner-consent"] !== "true") return res.status(400).json({ error: "Confirm that the speaker has explicitly authorized this voice clone and that you have the right to submit the recording." });
     if (!Buffer.isBuffer(req.body) || req.body.length < 16000 || req.body.length > 15 * 1024 * 1024) return res.status(400).json({ error: "Upload a clear audio recording between 16 KB and 15 MB." });
     const mime = String(req.headers["content-type"] || "").split(";")[0].toLowerCase();
     const allowed = new Set(["audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/webm", "audio/ogg", "application/octet-stream"]);
@@ -806,7 +806,7 @@ app.post("/api/voice/clone", express.raw({ type: ["audio/mpeg", "audio/wav", "au
     const ext = ({ "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "application/octet-stream": "audio" })[mime];
     const form = new FormData();
     form.append("name", voiceName);
-    form.append("description", "User-submitted personal voice clone for ICHA AI Studio.");
+    form.append("description", "User-submitted voice clone; speaker authorization is confirmed by the submitting customer.");
     form.append("files[]", new Blob([req.body], { type: mime }), "voice-sample." + ext);
     let providerResponse;
     try {
