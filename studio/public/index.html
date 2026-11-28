@@ -570,12 +570,29 @@ async function refreshWallet(){
 const originalRefreshAccount=refreshAccount;
 refreshAccount=async function(){await originalRefreshAccount();document.getElementById("wallet-panel").hidden=true;};
 refreshAccount();
-document.getElementById("wallet-fund").addEventListener("click",async()=>{
+const walletFundButton=document.getElementById("wallet-fund");
+let walletFundingInProgress=false;
+walletFundButton.addEventListener("click",async()=>{
+ if(walletFundingInProgress)return;
  const msg=document.getElementById("wallet-message"), amount=Number(document.getElementById("wallet-amount").value);
  if(!Number.isSafeInteger(amount)||amount<5000||amount>1000000){msg.textContent="Enter an amount from ₦5,000 to ₦1,000,000.";return;}
- msg.textContent="Starting secure Paystack checkout…";
- try{const r=await fetch("/api/payments/initialize",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({amountNgn:amount})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not start checkout.");window.location.assign(d.authorizationUrl);}
- catch(e){msg.textContent=e.message;}
+ walletFundingInProgress=true;
+ walletFundButton.disabled=true;
+ walletFundButton.textContent="Connecting to Paystack…";
+ msg.textContent="Securely preparing your checkout. Please keep this page open.";
+ try{
+  const r=await fetch("/api/payments/initialize",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({amountNgn:amount})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(d.error||"Could not start checkout. Please try again.");
+  if(!d.authorizationUrl||!/^https:\/\/checkout\.paystack\.com\//i.test(d.authorizationUrl))throw new Error("Paystack did not return a valid checkout link.");
+  msg.textContent="Checkout ready. Redirecting to Paystack…";
+  window.location.assign(d.authorizationUrl);
+ }catch(e){
+  msg.textContent=e.message||"Could not start checkout. Please try again.";
+  walletFundingInProgress=false;
+  walletFundButton.disabled=false;
+  walletFundButton.textContent="Fund wallet with Paystack";
+ }
 });
 (async function handlePaymentCallback(){
  if(window.location.pathname!=="/payment/callback")return;
