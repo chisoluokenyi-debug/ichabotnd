@@ -24,6 +24,11 @@ A standalone Node.js web application hosted from the `studio/` folder. It is sep
 - Server-side payment verification and transactional/idempotent wallet crediting.
 - Random first-party browser token and one-way hashed device-reuse signal for assessing repeat free-trial account use.
 - Non-billable Replicate and ElevenLabs connection checks.
+- Replicate MiniMax H3 Lite text-to-video generation: 6 seconds at 480P.
+- One lifetime free video claim per account and recognized first-party browser token, enforced by unique Appwrite records.
+- Durable Appwrite generation ledger, job status polling and customer-owned project history.
+- Strict monthly budget slots: five reservations of ₦600 each, so reservations cannot exceed ₦3,000 in a UTC calendar month.
+- Atomic Appwrite transactions that create the free claim, job ledger row and monthly budget slot together.
 
 ## Not ready for customer launch
 
@@ -34,7 +39,11 @@ The following remain disabled or incomplete:
 - Customer generation jobs, project history and completed-output storage.
 - Live Paystack payments and collection of real customer funds.
 
-The public status endpoint intentionally reports generation as disabled, the free-video offer as inactive, and the ₦3,000 monthly AI budget as not enforced. Do not change these safeguards until the missing controls are implemented and end-to-end tested.
+The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each video reserves ₦600 in one of five unique monthly budget slots, enforcing a hard ₦3,000 reservation ceiling even under concurrent requests. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
+
+The lifetime allowance is enforced per Appwrite account and recognized first-party browser token. The browser token is an abuse signal, not proof of a unique person; clearing cookies or changing browsers/devices can weaken device-based detection. Account-level one-time claims remain durable.
+
+The video model is Replicate's official MiniMax H3 Lite at 480P, 6 seconds. Its published 480P list price is $0.025 per output second (a temporary promotional rate may differ). The server reserves ₦600 per job, a conservative ceiling based on a high exchange-rate assumption and buffer. Review provider invoices and FX rates before changing this reserve or model settings.
 
 ## Database choice: Appwrite
 
@@ -83,4 +92,6 @@ Before enabling any paid or public generation:
 - Add request quotas, provider spend limits, job status tracking, failure handling and audit logs.
 - Require explicit, documented speaker consent for voice cloning and block unauthorized impersonation.
 - Test registration, login, logout, password recovery, wallet test checkout, payment callbacks, duplicate webhooks and failure paths.
-- Keep generation and live payments disabled until the complete end-to-end release checklist passes.
+- Do not enable live payments until Paystack live credentials, webhook verification and a real low-value end-to-end payment test are approved.
+- Run a real video generation test with an owner-approved test account before announcing general availability; that test consumes provider credits.
+- Keep image, voice and voice-cloning generation disabled until each has its own cost, safety and usage controls.
