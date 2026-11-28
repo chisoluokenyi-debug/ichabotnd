@@ -335,7 +335,7 @@ header.wrap{visibility:visible}
     <div class="status" id="setup-status">Checking studio setup…</div>
     <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free image-to-video generation per customer account for lifetime use. Each additional generation costs NGN 765 from your wallet. There is no monthly video-count limit; your wallet balance determines how many videos you can generate. Voice generation and cloning are not yet enabled. Paystack remains in test mode; do not send real money.</p>
     <div class="feature-grid">
-      <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: upload an image, describe the movement and generate a 6-second video after signing in, with one lifetime free generation per customer.</p></article>
+      <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: upload an image, describe the movement and generate a 6-second video after signing in, with one lifetime free generation per customer, then NGN 765 per video from your wallet.</p></article>
       <article class="feature"><div class="icon">♫</div><h3>Voice studio</h3><p>Planned. Voice cloning will require clear, documented permission from the speaker.</p></article>
       <article class="feature"><div class="icon">文</div><h3>Multilingual content</h3><p>Planned tools for creators and businesses reaching audiences in Nigeria and worldwide.</p></article>
     </div>
@@ -452,12 +452,10 @@ async function refreshVideoUsage(){
  try{
   const r=await fetch("/api/video/usage",{credentials:"same-origin"}),d=await r.json();
   if(!r.ok)throw new Error(d.error||"Video availability is temporarily unavailable.");
-  status.textContent=(d.freeVideoAvailable?"Your lifetime free video is available. ":"Your lifetime free video has already been used. ")+
-   "Monthly budget reserved: ₦"+Number(d.reservedThisMonthNgn).toLocaleString("en-NG")+" of ₦"+Number(d.monthlyBudgetNgn).toLocaleString("en-NG")+
-   ". Remaining: ₦"+Number(d.remainingBudgetNgn).toLocaleString("en-NG")+". Video: "+d.videoDurationSeconds+" seconds.";
+  status.textContent=(d.freeVideoAvailable?"Your one lifetime free video is available. ":"Your lifetime free video has been used. ")+
+   "After that, each video costs NGN "+Number(d.paidVideoPriceNgn).toLocaleString("en-NG")+" from your wallet. No monthly video limit. Wallet balance: NGN "+Number(d.walletBalanceNgn).toLocaleString("en-NG")+". The NGN 3,000 monthly site-maintenance fee is separate. Video length: "+d.videoDurationSeconds+" seconds."; 
   button.disabled=false;
   if(!d.freeVideoAvailable)button.textContent="Generate video — NGN 765";
-  else if(d.remainingBudgetNgn<d.perVideoBudgetReservationNgn)button.textContent="Monthly budget reached";
   else button.textContent="Generate my free video";
  }catch(e){status.textContent=e.message;button.disabled=true;}
 }
@@ -528,7 +526,6 @@ document.getElementById("refresh-projects-btn").addEventListener("click",refresh
 
 async function refreshWallet(){
  const panel=document.getElementById("wallet-panel");
- if(panel.hidden)return;
  try{const r=await fetch("/api/wallet",{credentials:"same-origin"});const d=await r.json();if(!r.ok)throw new Error(d.error||"Wallet unavailable");document.getElementById("wallet-balance").textContent="Balance: ₦"+Number(d.balanceNgn||0).toLocaleString("en-NG");}
  catch(e){document.getElementById("wallet-balance").textContent=e.message;}
 }
