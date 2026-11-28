@@ -60,6 +60,19 @@ section.features{padding:42px 0 80px}.section-title{text-align:center;font-size:
 footer{border-top:1px solid #ffffff14;color:#8290a8;padding:25px 0;font-size:13px}.foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 @media(max-width:700px){.nav a:not(.pill){display:none}.hero{padding-top:60px}.workspace{grid-template-columns:1fr}.side{display:none}.tiles{grid-template-columns:1fr}.tile{min-height:110px}.feature-grid{grid-template-columns:1fr}.lead{font-size:16px}}
 
+/* Accessible compact navigation on small screens */
+.site-menu-toggle{display:none;border:1px solid #ffffff28;border-radius:10px;background:#111c30;color:#eef2ff;padding:9px 13px;min-height:42px;font:700 13px system-ui,sans-serif;cursor:pointer}
+@media(max-width:700px){
+ header.wrap{position:relative;flex-wrap:wrap}
+ .site-menu-toggle{display:block;margin-left:auto}
+ header.wrap .nav{display:none;position:absolute;top:calc(100% + 6px);right:16px;z-index:50;min-width:190px;padding:12px;border:1px solid #ffffff24;border-radius:12px;background:#111c30;box-shadow:0 14px 35px #0008;flex-direction:column;align-items:stretch;gap:8px}
+ header.wrap .nav.mobile-open{display:flex}
+ header.wrap .nav a:not(.pill){display:block;padding:9px 8px}
+ header.wrap .nav .pill{display:block;text-align:center}
+ body.is-authenticated .site-menu-toggle{display:none!important}
+ body.is-authenticated header.wrap .nav{display:flex!important;position:static;min-width:0;padding:0;border:0;background:transparent;box-shadow:none;flex-direction:row}
+ body.is-authenticated #site-nav a:not(#header-dashboard-link){display:none!important}
+}
 /* Additional phone-first refinements */
 html{scroll-behavior:smooth;scroll-padding-top:18px}
 #account{padding:24px 0 30px!important;border-bottom:1px solid #ffffff18;background:linear-gradient(180deg,#101a2caa,#090d1800)}
@@ -177,6 +190,7 @@ body.is-authenticated #wallet-panel{margin-top:18px}
 <body>
 <header class="wrap">
   <a class="brand" href="/"><span class="mark">I</span><span>ICHA <span class="gradient">AI STUDIO</span></span></a>
+  <button type="button" id="site-menu-toggle" class="site-menu-toggle" aria-expanded="false" aria-controls="site-nav">☰ Menu</button>
   <nav class="nav" id="site-nav"><a class="pill" href="#account" id="header-auth-link">Get started</a><a href="#tools">AI tools</a><a href="#how">How it works</a><a href="#customer-dashboard" id="header-dashboard-link" hidden>Dashboard</a></nav>
 </header>
 <nav aria-label="Site information" style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;padding:12px 16px;border-bottom:1px solid #ffffff18;background:#0c1322;color:#c5d0e2;font-size:13px"><a href="/about.html">About</a><a href="/guides/plan-a-short-video.html">Video guide</a><a href="/guides/ethical-voiceovers.html">Voiceover guide</a><a href="/guides/mobile-video-export.html">Mobile editing guide</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/contact.html">Contact</a></nav>
@@ -303,6 +317,17 @@ body.is-authenticated #wallet-panel{margin-top:18px}
 <script>
 
 document.getElementById("year").textContent = new Date().getFullYear();
+const siteMenuToggle=document.getElementById("site-menu-toggle");
+const siteNav=document.getElementById("site-nav");
+siteMenuToggle.addEventListener("click",()=>{
+ const open=siteNav.classList.toggle("mobile-open");
+ siteMenuToggle.setAttribute("aria-expanded",String(open));
+});
+siteNav.querySelectorAll("a").forEach(link=>link.addEventListener("click",()=>{
+ siteNav.classList.remove("mobile-open");
+ siteMenuToggle.setAttribute("aria-expanded","false");
+}));
+
 const authForm=document.getElementById("auth-form");
 const authMessage=document.getElementById("auth-message");
 const authName=document.getElementById("auth-name");
