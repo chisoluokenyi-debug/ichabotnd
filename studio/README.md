@@ -95,3 +95,9 @@ Before enabling any paid or public generation:
 - Do not enable live payments until Paystack live credentials, webhook verification and a real low-value end-to-end payment test are approved.
 - Run a real video generation test with an owner-approved test account before announcing general availability; that test consumes provider credits.
 - Keep voice and voice-cloning generation disabled until each has its own cost, safety and usage controls. Image-to-video uses the existing video usage ledger and monthly budget reservation.
+
+
+## Billing clarification (2026-11-28)
+- NGN 3,000 is the monthly site-maintenance subscription, not an AI-generation cap.
+- The one lifetime free image-to-video claim remains durable and atomic.
+- Paid video wallet debits and recurring maintenance subscription collection are not yet enabled. They require a business-approved per-video price, subscription ledger and renewal scheduler, and live Paystack configuration/testing.
