@@ -9,7 +9,7 @@ const PORT = process.env.PORT || 3000;
 // Launch offer and conservative application-side spend ceiling.
 const FREE_VIDEO_LIMIT_PER_CUSTOMER = 1;
 const FREE_VIDEO_POLICY = "lifetime";
-const MONTHLY_AI_BUDGET_NGN = 4000;
+const MONTHLY_AI_BUDGET_NGN = 3000;
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 // First-party random device token: no canvas, browser fingerprint, or phone number.
