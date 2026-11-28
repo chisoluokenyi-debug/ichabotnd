@@ -266,7 +266,15 @@ header.wrap{visibility:visible}
           <h3>AI Image Studio</h3><p>Image generation is not enabled yet. This section will be available when the image provider and safe usage limits are ready.</p><span class="dashboard-coming">Coming soon — no charge will be made</span>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="video" hidden>
-          <h3>Create video</h3><p>Video generation is not enabled yet. Your account and wallet remain available.</p><span class="dashboard-coming">Coming soon — no charge will be made</span>
+          <h3>Create your free AI video</h3>
+          <p>Every customer can claim one free video for lifetime use. Videos are 6 seconds at 480P. The shared monthly AI budget is limited to ₦3,000, so availability can pause when this month's budget is reserved.</p>
+          <div id="video-usage-status" role="status" aria-live="polite" class="status">Checking free video and monthly availability…</div>
+          <form id="video-form">
+            <label for="video-prompt">Describe the video you want to create</label>
+            <textarea id="video-prompt" required minlength="10" maxlength="1000" rows="5" placeholder="Example: A cinematic shot of a small fishing boat moving across a calm lake at sunrise, gentle camera movement…" style="display:block;width:100%;margin:8px 0 14px;padding:12px;border-radius:9px;border:1px solid #ffffff30;background:#0b1220;color:white;font:inherit;resize:vertical"></textarea>
+            <button class="btn" type="submit" id="video-generate-btn">Generate my free video</button>
+          </form>
+          <p id="video-message" role="status" aria-live="polite" style="color:#aab6ca"></p>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="voice" hidden>
           <h3>Voice studio</h3><p>Voice generation and voice cloning are not enabled yet. Voice cloning will require the speaker’s consent.</p><span class="dashboard-coming">Coming soon</span>
@@ -278,7 +286,10 @@ header.wrap{visibility:visible}
           <h3>Multilingual Tools</h3><p>Tools for creating and adapting content for audiences in different languages are planned.</p><span class="dashboard-coming">Coming soon</span>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="projects" hidden>
-          <h3>My projects</h3><p>Your video and voice generation history will appear here after those tools are launched.</p><span class="dashboard-coming">No projects yet</span>
+          <h3>My Projects &amp; History</h3>
+          <p>Your video requests and results are saved to your account.</p>
+          <button type="button" class="btn secondary" id="refresh-projects-btn">Refresh projects</button>
+          <div id="projects-list" style="display:grid;gap:12px;margin-top:16px"><p>Sign in to view your projects.</p></div>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="wallet" hidden>
           <h3>My wallet</h3><p>Your wallet balance and deposit controls are shown below.</p>
@@ -427,8 +438,74 @@ document.querySelectorAll("[data-dashboard-tab]").forEach(button=>button.addEven
  const walletPanel=document.getElementById("wallet-panel");
  const walletSection=document.querySelector('[data-dashboard-panel="wallet"]');
  if(tab==="wallet"){walletSection.appendChild(walletPanel);walletPanel.hidden=false;refreshWallet();}
+ if(tab==="video"){refreshVideoUsage();}
+ if(tab==="projects"){refreshProjects();}
  else {walletPanel.hidden=true;}
 }));
+
+async function refreshVideoUsage(){
+ const status=document.getElementById("video-usage-status"),button=document.getElementById("video-generate-btn");
+ try{
+  const r=await fetch("/api/video/usage",{credentials:"same-origin"}),d=await r.json();
+  if(!r.ok)throw new Error(d.error||"Video availability is temporarily unavailable.");
+  status.textContent=(d.freeVideoAvailable?"Your lifetime free video is available. ":"Your lifetime free video has already been used. ")+
+   "Monthly budget reserved: ₦"+Number(d.reservedThisMonthNgn).toLocaleString("en-NG")+" of ₦"+Number(d.monthlyBudgetNgn).toLocaleString("en-NG")+
+   ". Remaining: ₦"+Number(d.remainingBudgetNgn).toLocaleString("en-NG")+". Video: "+d.videoDurationSeconds+" seconds, "+d.videoResolution+".";
+  button.disabled=!d.freeVideoAvailable||d.remainingBudgetNgn<d.perVideoBudgetReservationNgn;
+  if(!d.freeVideoAvailable)button.textContent="Free video already used";
+  else if(d.remainingBudgetNgn<d.perVideoBudgetReservationNgn)button.textContent="Monthly budget reached";
+  else button.textContent="Generate my free video";
+ }catch(e){status.textContent=e.message;button.disabled=true;}
+}
+async function refreshProjects(){
+ const list=document.getElementById("projects-list");list.textContent="Loading your projects…";
+ try{
+  const r=await fetch("/api/video/jobs",{credentials:"same-origin"}),d=await r.json();
+  if(!r.ok)throw new Error(d.error||"Projects unavailable.");
+  list.replaceChildren();
+  if(!d.jobs.length){const p=document.createElement("p");p.textContent="No videos yet. Your generated projects will appear here.";list.appendChild(p);return;}
+  d.jobs.forEach(job=>{
+   const card=document.createElement("article");card.style.cssText="padding:14px;border:1px solid #ffffff22;border-radius:12px;background:#0b1220";
+   const prompt=document.createElement("p");prompt.textContent=job.prompt;prompt.style.margin="0 0 8px";
+   const state=document.createElement("p");state.textContent="Status: "+job.status;state.style.color="#9fe7d8";
+   card.append(prompt,state);
+   if(job.outputUrl&&/^https:\/\//i.test(job.outputUrl)){
+    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.src=job.outputUrl;video.style.cssText="display:block;width:100%;max-width:620px;border-radius:10px;margin-top:10px";
+    card.appendChild(video);
+   }else if(job.error){const error=document.createElement("p");error.textContent=job.error;error.style.color="#ffb4b4";card.appendChild(error);}
+   list.appendChild(card);
+  });
+ }catch(e){list.textContent=e.message;}
+}
+document.getElementById("video-form").addEventListener("submit",async event=>{
+ event.preventDefault();
+ const prompt=document.getElementById("video-prompt").value.trim(),button=document.getElementById("video-generate-btn"),message=document.getElementById("video-message");
+ if(prompt.length<10){message.textContent="Please describe your video in at least 10 characters.";return;}
+ button.disabled=true;button.textContent="Starting video…";message.textContent="Securing your lifetime free video and monthly budget reservation…";
+ try{
+  const r=await fetch("/api/video/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not start video generation.");
+  message.textContent=d.message||"Your video request has started.";
+  await refreshProjects();await refreshVideoUsage();
+  if(d.jobId){
+   const tab=document.querySelector('[data-dashboard-tab="projects"]');if(tab)tab.click();
+   let attempts=0;
+   const poll=async()=>{
+    attempts++;
+    await refreshProjects();
+    const rr=await fetch("/api/video/jobs/"+encodeURIComponent(d.jobId),{credentials:"same-origin"});
+    const jj=await rr.json().catch(()=>({}));
+    if(rr.ok&&["succeeded","failed","canceled"].includes(jj.status)){message.textContent=jj.status==="succeeded"?"Your video is ready in My Projects.":(jj.error||"The video could not be completed. Your free allowance can be retried.");await refreshVideoUsage();return;}
+    if(attempts<60)setTimeout(poll,12000);
+    else message.textContent="Your video is still processing. Open My Projects and refresh later.";
+   };
+   setTimeout(poll,12000);
+  }
+ }catch(e){message.textContent=e.message;await refreshVideoUsage();}
+ finally{button.textContent="Generate my free video";if(!button.disabled)button.disabled=false;}
+});
+document.getElementById("refresh-projects-btn").addEventListener("click",refreshProjects);
+
 async function refreshWallet(){
  const panel=document.getElementById("wallet-panel");
  if(panel.hidden)return;
