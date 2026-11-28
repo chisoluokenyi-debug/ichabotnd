@@ -788,6 +788,50 @@ app.post("/api/voice/generate", async (req, res) => {
   }
 });
 
+app.post("/api/voice/clone", express.raw({ type: ["audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/webm", "audio/ogg", "application/octet-stream"], limit: "15mb" }), async (req, res) => {
+  let jobId = "";
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in before cloning a voice." });
+    if (req.headers["x-icha-voice-owner-consent"] !== "true") return res.status(400).json({ error: "Confirm that this is your own voice and that you authorize its cloning." });
+    if (!Buffer.isBuffer(req.body) || req.body.length < 16000 || req.body.length > 15 * 1024 * 1024) return res.status(400).json({ error: "Upload a clear audio recording between 16 KB and 15 MB." });
+    const mime = String(req.headers["content-type"] || "").split(";")[0].toLowerCase();
+    const allowed = new Set(["audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/webm", "audio/ogg", "application/octet-stream"]);
+    if (!allowed.has(mime)) return res.status(415).json({ error: "Use an MP3, WAV, M4A/MP4, WebM or OGG audio recording." });
+    const voiceName = String(req.query.name || "My ICHA Voice").trim().replace(/[^\p{L}\p{N} _-]/gu, "").slice(0, 64) || "My ICHA Voice";
+    if (!process.env.ELEVENLABS_API_KEY) return res.status(503).json({ error: "Voice cloning provider is not configured. No charge has been made." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure wallet billing is not ready. No charge has been made." });
+    jobId = "cln_" + crypto.randomBytes(16).toString("hex");
+    await reserveAiToolCharge({ userId: current.account.$id, jobId, tool: "clone", amountNgn: VOICE_CLONE_SETUP_PRICE_NGN });
+    const ext = ({ "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "application/octet-stream": "audio" })[mime];
+    const form = new FormData();
+    form.append("name", voiceName);
+    form.append("description", "User-submitted personal voice clone for ICHA AI Studio.");
+    form.append("files[]", new Blob([req.body], { type: mime }), "voice-sample." + ext);
+    let providerResponse;
+    try {
+      providerResponse = await fetch("https://api.elevenlabs.io/v1/voices/add", {
+        method: "POST", headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY }, body: form,
+        signal: AbortSignal.timeout(90000)
+      });
+    } catch (_) {
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Voice clone provider timed out; charge held pending status review.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", error: "The provider timed out. Your ₦1,500 reservation is held safely; contact support before retrying." });
+    }
+    const data = await providerResponse.json().catch(() => ({}));
+    if (!providerResponse.ok || !data.voice_id) {
+      if (providerResponse.status >= 400 && providerResponse.status < 500) await refundAiToolCharge(jobId, "Voice clone request was rejected; wallet refunded.").catch(() => false);
+      else await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Voice clone provider returned an uncertain response.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(providerResponse.status >= 500 ? 202 : 502).json({ error: providerResponse.status >= 500 ? "Voice cloning is temporarily unavailable. Check with support before retrying." : "The provider rejected this recording. Any wallet charge has been refunded." });
+    }
+    const requiresVerification = data.requires_verification === true;
+    await usagePatchRow("icha_ai_tool_ledger", jobId, { status: requiresVerification ? "verification_required" : "succeeded", provider_id: String(data.voice_id).slice(0, 96), updated_at: new Date().toISOString() });
+    return res.status(201).json({ jobId, voiceId: data.voice_id, status: requiresVerification ? "verification_required" : "succeeded", requiresVerification, chargedNgn: VOICE_CLONE_SETUP_PRICE_NGN, message: requiresVerification ? "Your voice clone was created and is awaiting the provider's voice verification. Follow the verification steps in your ElevenLabs account." : "Your voice clone has been created and ₦1,500 was deducted from your wallet." });
+  } catch (error) {
+    return res.status(Number(error.statusCode) || 503).json({ error: error.message || "Could not create your voice clone safely." });
+  }
+});
+
 function currentMonthKey() {
   const now = new Date();
   return now.getUTCFullYear() + "-" + String(now.getUTCMonth() + 1).padStart(2, "0");
