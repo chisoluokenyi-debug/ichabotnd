@@ -34,9 +34,11 @@
     picker.id="icha-language-select";
     picker.setAttribute("aria-label","Choose your language");
     picker.style.cssText="max-width:160px;min-height:40px;padding:7px 10px;border-radius:9px;border:1px solid #ffffff35;background:#111827;color:#fff;font:inherit";
-    var loading=document.createElement("option");
-    loading.value="";loading.textContent="Loading languages…";
-    picker.appendChild(loading);picker.disabled=true;
+    var english=document.createElement("option");
+    english.value="en";english.textContent="English";
+    picker.appendChild(english);
+    picker.value="en";
+    picker.disabled=false;
     wrap.appendChild(picker);header.appendChild(wrap);
     var status=document.createElement("span");
     status.id="icha-language-status";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
