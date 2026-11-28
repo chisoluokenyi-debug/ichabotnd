@@ -145,7 +145,7 @@ body.is-authenticated nav[aria-label="Site information"]{display:none!important}
 body.is-authenticated header{position:sticky;top:0;z-index:30;background:#0a1020ee;backdrop-filter:blur(14px)}
 body.is-authenticated #site-nav{gap:18px}
 #customer-dashboard{display:grid;grid-template-columns:250px minmax(0,1fr);gap:18px;align-items:start;margin-top:22px}
-.dashboard-menu{grid-column:1;grid-row:1;display:flex;flex-direction:column;align-items:stretch;gap:7px;margin:0;padding:14px;min-height:420px;position:sticky;top:96px}
+.dashboard-menu{grid-column:1;grid-row:1;display:flex;flex-direction:column;align-items:stretch;gap:7px;margin:0;padding:14px;min-height:calc(100vh - 112px);max-height:calc(100vh - 112px);overflow-y:auto;position:sticky;top:96px}
 .dashboard-menu-heading{padding:5px 9px 10px;color:#77869f;font-size:11px;font-weight:800;letter-spacing:.14em}
 .dashboard-menu button{text-align:left;width:100%;padding:12px 13px;min-height:46px}
 .dashboard-menu .dashboard-logout{margin-top:auto;padding-top:14px;border-top:1px solid #ffffff18}
@@ -208,13 +208,14 @@ body.is-authenticated #wallet-panel{margin-top:18px}
         <nav class="dashboard-menu" id="dashboard-menu" aria-label="Your dashboard menu">
           <div class="dashboard-menu-heading">WORKSPACE MENU</div>
           <button type="button" data-dashboard-tab="overview" aria-current="page">⌂ Dashboard</button>
+          <button type="button" data-dashboard-tab="image">▧ AI Image Studio</button>
           <button type="button" data-dashboard-tab="video">▣ AI Video / Text to Video</button>
           <button type="button" data-dashboard-tab="voice">♫ Voice Studio</button>
           <button type="button" data-dashboard-tab="content">✎ AI Content</button>
           <button type="button" data-dashboard-tab="languages">文 Multilingual Tools</button>
-          <button type="button" data-dashboard-tab="projects">▤ My Projects</button>
+          <button type="button" data-dashboard-tab="projects">▤ My Projects &amp; History</button>
           <button type="button" data-dashboard-tab="wallet">₦ Wallet</button>
-          <button type="button" data-dashboard-tab="profile">♙ My Account</button>
+          <button type="button" data-dashboard-tab="profile">♙ My Account &amp; Settings</button>
           <button type="button" id="dashboard-logout" class="dashboard-logout">↪ Sign Out</button>
         </nav>
         <div class="dashboard-content">
@@ -227,6 +228,9 @@ body.is-authenticated #wallet-panel{margin-top:18px}
             <div class="dashboard-card"><strong>My projects</strong><small>Your generated work will appear here when generation launches.</small><span class="dashboard-coming">Not active yet</span></div>
             <div class="dashboard-card"><strong>Wallet</strong><small>Check your balance and manage deposits.</small><span class="dashboard-coming">Open Wallet menu</span></div>
           </div>
+        </section>
+        <section class="dashboard-panel" data-dashboard-panel="image" hidden>
+          <h3>AI Image Studio</h3><p>Image generation is not enabled yet. This section will be available when the image provider and safe usage limits are ready.</p><span class="dashboard-coming">Coming soon — no charge will be made</span>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="video" hidden>
           <h3>Create video</h3><p>Video generation is not enabled yet. Your account and wallet remain available.</p><span class="dashboard-coming">Coming soon — no charge will be made</span>
@@ -337,7 +341,7 @@ document.getElementById("forgot-password-link").addEventListener("click",async e
 document.getElementById("show-login-btn").addEventListener("click",()=>setAuthMode("login"));
 document.getElementById("show-register-btn").addEventListener("click",()=>setAuthMode("register"));
 document.querySelectorAll('a[href="#account"]').forEach(link=>link.addEventListener("click",()=>setAuthMode("register")));
-async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
+async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.querySelectorAll("[data-dashboard-panel]").forEach(panel=>panel.hidden=panel.dataset.dashboardPanel!=="overview");document.querySelectorAll("[data-dashboard-tab]").forEach(item=>item.setAttribute("aria-current",item.dataset.dashboardTab==="overview"?"page":"false"));document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
 let authSubmitting=false;
 authForm.addEventListener("submit",async event=>{
  event.preventDefault();
