@@ -533,52 +533,63 @@ async function usageFindClaimByDevice(deviceHash) {
 }
 async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey }) {
   const claimRowId = "u_" + crypto.createHash("sha256").update(userId).digest("hex").slice(0, 32);
-  if (await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId)) {
-    const error = new Error("Your one lifetime free video has already been used."); error.statusCode = 409; throw error;
-  }
+  let free = !(await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId));
   const now = new Date().toISOString();
   for (let attempt = 0; attempt < 3; attempt++) {
     const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 120 }) });
     const tx = await txResponse.json().catch(() => ({}));
-    if (!txResponse.ok || !tx.$id) throw new Error("Could not begin atomic free-video claim.");
-    const operations = [
-      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId, data: { user_id: userId, device_hash: deviceHash, job_id: jobId, claimed_at: now } },
-      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId, data: { job_id: jobId, user_id: userId, provider: "replicate", model: VIDEO_MODEL, prompt, duration_seconds: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, month_key: monthKey, reserved_ngn: 0, status: "reserved", created_at: now, updated_at: now } }
-    ];
+    if (!txResponse.ok || !tx.$id) throw new Error("Could not begin secure video billing.");
+    const operations = [];
+    if (free) operations.push({ action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId, data: { user_id: userId, device_hash: deviceHash, job_id: jobId, claimed_at: now } });
+    else {
+      const profile = await usageGetRow(PROFILE_TABLE_ID, userId);
+      if (Number(profile.credits || 0) < PAID_VIDEO_PRICE_NGN) { await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {}); const error = new Error("Your wallet balance is too low. Each paid video costs NGN 765. Please fund your wallet."); error.statusCode = 402; throw error; }
+      operations.push({ action: "decrement", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: PROFILE_TABLE_ID, rowId: userId, data: { column: "credits", value: PAID_VIDEO_PRICE_NGN, min: 0 } });
+    }
+    operations.push({ action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId, data: { job_id: jobId, user_id: userId, provider: "replicate", model: VIDEO_MODEL, prompt, duration_seconds: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, month_key: monthKey, reserved_ngn: free ? 0 : PAID_VIDEO_PRICE_NGN, status: "reserved", created_at: now, updated_at: now } });
     const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(15000), body: JSON.stringify({ operations }) });
-    const stagedBody = await staged.json().catch(() => ({}));
+    const detail = await staged.json().catch(() => ({}));
     if (!staged.ok) {
-      await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }), signal: AbortSignal.timeout(10000) }).catch(() => {});
-      const msg = String(stagedBody.message || "").toLowerCase();
-      if (staged.status === 409 || msg.includes("unique") || msg.includes("duplicate")) {
-        const [claim, deviceClaim] = await Promise.all([usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId), usageFindClaimByDevice(deviceHash)]);
-        if (claim || deviceClaim) { const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account."); error.statusCode = 409; throw error; }
-        continue;
-      }
-      throw new Error("Could not save lifetime free-video claim (HTTP " + staged.status + ").");
+      await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {});
+      const msg = String(detail.message || "").toLowerCase();
+      if (free && (staged.status === 409 || msg.includes("unique") || msg.includes("duplicate"))) { const [claim, device] = await Promise.all([usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId), usageFindClaimByDevice(deviceHash)]); if (claim || device) { free = false; continue; } }
+      if (!free && (msg.includes("minimum") || msg.includes("decrement") || msg.includes("credits"))) { const error = new Error("Your wallet balance is too low. Each paid video costs NGN 765. Please fund your wallet."); error.statusCode = 402; throw error; }
+      throw new Error("Could not reserve this video safely (HTTP " + staged.status + ").");
     }
     const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(15000), body: JSON.stringify({ commit: true }) });
     const committedBody = await committed.json().catch(() => ({}));
-    if (committed.ok && committedBody.status !== "failed") return { claimRowId };
-    const [claim, deviceClaim] = await Promise.all([usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId).catch(() => null), usageFindClaimByDevice(deviceHash).catch(() => null)]);
-    if (claim || deviceClaim) { const error = new Error("Your lifetime free-video offer has already been claimed."); error.statusCode = 409; throw error; }
-    if (committed.status === 409) continue;
-    throw new Error("Lifetime free-video claim did not commit (HTTP " + committed.status + ").");
+    if (committed.ok && committedBody.status !== "failed") return { claimRowId, free, chargedNgn: free ? 0 : PAID_VIDEO_PRICE_NGN };
+    throw new Error("Video billing transaction could not be committed. No video was started.");
   }
-  const error = new Error("Your lifetime free-video offer has already been claimed."); error.statusCode = 409; throw error;
+  throw new Error("Could not safely reserve this video. Please try again.");
 }
 async function releaseRejectedVideoReservation({ claimRowId, jobId }) {
-  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 }) });
-  const tx = await txResponse.json().catch(() => ({}));
-  if (!txResponse.ok || !tx.$id) return false;
-  const operations = [
+  const ledger = await usageGetRow(USAGE_LEDGER_TABLE_ID, jobId).catch(() => null); if (!ledger) return false;
+  const charged = Number(ledger.reserved_ngn || 0), now = new Date().toISOString();
+  const operations = charged > 0 ? [
+    { action: "increment", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: PROFILE_TABLE_ID, rowId: ledger.user_id, data: { column: "credits", value: charged, min: 0 } },
+    { action: "update", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId, data: { reserved_ngn: 0, status: "rejected_refunded", error_message: "Provider rejected request; wallet refunded.", updated_at: now } }
+  ] : [
     { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId },
     { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId }
   ];
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 }) });
+  const tx = await txResponse.json().catch(() => ({})); if (!txResponse.ok || !tx.$id) return false;
   const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ operations }) });
   if (!staged.ok) { await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {}); return false; }
-  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true }) });
-  return committed.ok;
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true }) }); return committed.ok;
+}
+async function refundFailedPaidVideo(job) {
+  const charged = Number(job.reserved_ngn || 0); if (charged <= 0) return false;
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 }) });
+  const tx = await txResponse.json().catch(() => ({})); if (!txResponse.ok || !tx.$id) return false;
+  const operations = [
+    { action: "increment", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: PROFILE_TABLE_ID, rowId: job.user_id, data: { column: "credits", value: charged, min: 0 } },
+    { action: "update", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: job.job_id, data: { reserved_ngn: 0, error_message: "Video failed; wallet charge refunded.", updated_at: new Date().toISOString() } }
+  ];
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ operations }) });
+  if (!staged.ok) { await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {}); return false; }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true }) }); return committed.ok;
 }
 function currentMonthKey() {
   const now = new Date();
@@ -598,7 +609,7 @@ app.get("/api/video/usage", async (req, res) => {
 app.post("/api/video/generate", async (req, res) => {
   try {
     const current = await requireAccount(req);
-    if (!current) return res.status(401).json({ error: "Please sign in before creating your free video." });
+    if (!current) return res.status(401).json({ error: "Please sign in before creating a video." });
     const prompt = String(req.body?.prompt || "").trim();
     const imageData = String(req.body?.imageData || "");
     if (prompt.length < 10 || prompt.length > 1000) return res.status(400).json({ error: "Describe the movement or scene in 10 to 1,000 characters." });
@@ -636,7 +647,7 @@ app.post("/api/video/generate", async (req, res) => {
         await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, { status: "provider_uncertain", error_message: "Provider returned a server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
       }
       return res.status(providerResponse.status >= 500 ? 202 : 502).json({
-        error: providerResponse.status >= 500 ? "The video provider is temporarily unavailable. Any uncertain reservation is held safely." : "The video provider rejected this request. You can try again.",
+        error: providerResponse.status >= 500 ? "The video provider is temporarily unavailable. Any uncertain reservation is held safely." : "The video provider rejected this request. Any wallet charge was refunded; you can try again.",
         status: providerResponse.status >= 500 ? "provider_uncertain" : "rejected"
       });
     }
@@ -647,7 +658,7 @@ app.post("/api/video/generate", async (req, res) => {
       prediction_url: String(predictionUrl).slice(0, 512),
       updated_at: new Date().toISOString()
     });
-    return res.status(202).json({ jobId, status: prediction.status || "starting", message: "Your free video is processing. You can check its progress in My Projects." });
+    return res.status(202).json({ jobId, status: prediction.status || "starting", chargedNgn: reservation.chargedNgn, free: reservation.free, message: reservation.free ? "Your lifetime free video is processing. You can check its progress in My Projects." : "Your video is processing. NGN 765 has been deducted from your wallet." });
   } catch (error) {
     const status = Number(error.statusCode) || 503;
     return res.status(status).json({ error: error.message || "Could not start video generation safely." });
