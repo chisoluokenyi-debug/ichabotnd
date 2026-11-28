@@ -142,7 +142,7 @@ async function creditVerifiedPayment(reference, expectedUserId) {
             action: "create",
             databaseId: process.env.APPWRITE_DATABASE_ID,
             tableId: PAYMENTS_TABLE_ID,
-            rowId: "credit_" + reference,
+            rowId: "cr_" + crypto.createHash("sha256").update(reference).digest("hex").slice(0, 32),
             data: {
               user_id: payment.user_id,
               amount_kobo: expectedKobo,
