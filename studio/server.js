@@ -501,6 +501,28 @@ async function ensureUsageLedgerTables() {
       { key: "unique_free_device", type: "unique", attributes: ["device_hash"] }
     ]);
     freeVideoClaimsReady = true;
+    await ensureUsageTable("icha_ai_tool_ledger", "ICHA AI Tool Usage Ledger", [
+      { key: "job_id", type: "string", size: 64, required: true },
+      { key: "user_id", type: "string", size: 36, required: true },
+      { key: "tool", type: "string", size: 16, required: true },
+      { key: "amount_ngn", type: "integer", required: true },
+      { key: "characters", type: "integer", required: false },
+      { key: "status", type: "string", size: 24, required: true },
+      { key: "provider_id", type: "string", size: 96, required: false },
+      { key: "output_url", type: "string", size: 2048, required: false },
+      { key: "error_message", type: "string", size: 256, required: false },
+      { key: "created_at", type: "datetime", required: true },
+      { key: "updated_at", type: "datetime", required: true }
+    ], [
+      { key: "unique_tool_job", type: "unique", attributes: ["job_id"] },
+      { key: "tool_user", type: "key", attributes: ["user_id"] }
+    ]);
+    await ensureUsageTable("icha_ai_tool_refunds", "ICHA AI Tool Refund Idempotency", [
+      { key: "job_id", type: "string", size: 64, required: true },
+      { key: "user_id", type: "string", size: 36, required: true },
+      { key: "amount_ngn", type: "integer", required: true },
+      { key: "created_at", type: "datetime", required: true }
+    ], [{ key: "unique_tool_refund_job", type: "unique", attributes: ["job_id"] }]);
     return true;
   })().catch((error) => {
     console.error("ICHA usage-ledger setup failed: " + String(error.message || "unknown").slice(0, 220));
@@ -594,6 +616,178 @@ async function refundFailedPaidVideo(job) {
   if (!staged.ok) { await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {}); return false; }
   const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true }) }); return committed.ok;
 }
+async function reserveAiToolCharge({ userId, jobId, tool, amountNgn, characters = 0 }) {
+  const profile = await usageGetRow(PROFILE_TABLE_ID, userId);
+  if (!profile || Number(profile.credits || 0) < amountNgn) {
+    const error = new Error("Your wallet balance is too low. Please fund your wallet and try again.");
+    error.statusCode = 402;
+    throw error;
+  }
+  const now = new Date().toISOString();
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000),
+    body: JSON.stringify({ ttl: 90 })
+  });
+  const tx = await txResponse.json().catch(() => ({}));
+  if (!txResponse.ok || !tx.$id) throw new Error("Could not start secure wallet billing.");
+  const operations = [
+    { action: "decrement", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: PROFILE_TABLE_ID, rowId: userId, data: { column: "credits", value: amountNgn, min: 0 } },
+    { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: "icha_ai_tool_ledger", rowId: jobId, data: { job_id: jobId, user_id: userId, tool, amount_ngn: amountNgn, characters, status: "reserved", created_at: now, updated_at: now } }
+  ];
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(12000), body: JSON.stringify({ operations })
+  });
+  if (!staged.ok) {
+    await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {});
+    if (staged.status === 409) throw new Error("This generation request was already submitted. Refresh your projects.");
+    throw new Error("Wallet reservation failed. No generation was started.");
+  }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
+    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(12000), body: JSON.stringify({ commit: true })
+  });
+  if (!committed.ok) throw new Error("Wallet reservation could not be confirmed. Please check your wallet before retrying.");
+}
+async function refundAiToolCharge(jobId, reason) {
+  const job = await usageGetRow("icha_ai_tool_ledger", jobId);
+  if (!job || Number(job.amount_ngn || 0) <= 0 || job.status === "refunded") return false;
+  const now = new Date().toISOString();
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 90 })
+  });
+  const tx = await txResponse.json().catch(() => ({}));
+  if (!txResponse.ok || !tx.$id) return false;
+  const operations = [
+    { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: "icha_ai_tool_refunds", rowId: "r_" + jobId, data: { job_id: jobId, user_id: job.user_id, amount_ngn: Number(job.amount_ngn), created_at: now } },
+    { action: "increment", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: PROFILE_TABLE_ID, rowId: job.user_id, data: { column: "credits", value: Number(job.amount_ngn), min: 0 } },
+    { action: "update", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: "icha_ai_tool_ledger", rowId: jobId, data: { status: "refunded", error_message: String(reason || "Generation failed; wallet refunded.").slice(0, 256), updated_at: now } }
+  ];
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(12000), body: JSON.stringify({ operations })
+  });
+  if (!staged.ok) {
+    await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {});
+    return false;
+  }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
+    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(12000), body: JSON.stringify({ commit: true })
+  });
+  return committed.ok;
+}
+app.post("/api/image/generate", async (req, res) => {
+  let jobId = "";
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in before generating an image." });
+    const prompt = String(req.body?.prompt || "").trim();
+    if (prompt.length < 5 || prompt.length > 1000) return res.status(400).json({ error: "Describe your image in 5 to 1,000 characters." });
+    if (!process.env.REPLICATE_API_TOKEN) return res.status(503).json({ error: "Image generation provider is not configured." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready." });
+    jobId = "img_" + crypto.randomBytes(16).toString("hex");
+    await reserveAiToolCharge({ userId: current.account.$id, jobId, tool: "image", amountNgn: AI_IMAGE_PRICE_NGN });
+    let providerResponse;
+    try {
+      providerResponse = await fetch("https://api.replicate.com/v1/models/black-forest-labs/flux-schnell/predictions", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + process.env.REPLICATE_API_TOKEN, "Content-Type": "application/json", "Cancel-After": "120s" },
+        body: JSON.stringify({ input: { prompt, num_outputs: 1, output_format: "webp" } }),
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (_) {
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Provider response timed out; charge reservation retained pending status check.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", message: "The image provider is taking longer than expected. Check My Projects shortly; your reservation is being held safely." });
+    }
+    const prediction = await providerResponse.json().catch(() => ({}));
+    if (!providerResponse.ok) {
+      if (providerResponse.status >= 400 && providerResponse.status < 500) await refundAiToolCharge(jobId, "Image provider rejected the request; wallet refunded.").catch(() => false);
+      else await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Image provider server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(providerResponse.status >= 500 ? 202 : 502).json({ error: providerResponse.status >= 500 ? "Image provider is temporarily unavailable. Check My Projects before retrying." : "Image provider rejected the request. Any wallet charge has been refunded.", jobId });
+    }
+    await usagePatchRow("icha_ai_tool_ledger", jobId, { status: String(prediction.status || "starting").slice(0, 24), provider_id: String(prediction.id || "").slice(0, 96), updated_at: new Date().toISOString() });
+    return res.status(202).json({ jobId, status: prediction.status || "starting", chargedNgn: AI_IMAGE_PRICE_NGN, message: "Your image is generating. ₦200 has been deducted from your wallet." });
+  } catch (error) {
+    return res.status(Number(error.statusCode) || 503).json({ error: error.message || "Could not start image generation safely." });
+  }
+});
+app.get("/api/image/jobs/:jobId", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    const jobId = String(req.params.jobId || "");
+    const job = await usageGetRow("icha_ai_tool_ledger", jobId);
+    if (!job || job.user_id !== current.account.$id || job.tool !== "image") return res.status(404).json({ error: "Image project not found." });
+    if (job.status === "succeeded" || job.status === "failed" || job.status === "refunded") return res.json({ jobId, status: job.status, outputUrl: job.output_url || "", error: job.error_message || "" });
+    if (!job.provider_id) return res.json({ jobId, status: job.status, error: job.error_message || "Image generation status is pending." });
+    const predictionResponse = await fetch("https://api.replicate.com/v1/predictions/" + encodeURIComponent(job.provider_id), {
+      headers: { Authorization: "Bearer " + process.env.REPLICATE_API_TOKEN }, signal: AbortSignal.timeout(12000)
+    });
+    const prediction = await predictionResponse.json().catch(() => ({}));
+    if (!predictionResponse.ok) return res.status(503).json({ error: "Could not refresh image generation status." });
+    const status = String(prediction.status || job.status).slice(0, 24);
+    const output = Array.isArray(prediction.output) ? prediction.output[0] : prediction.output;
+    const outputUrl = typeof output === "string" ? output : (output && typeof output.url === "function" ? output.url() : "");
+    const update = { status, updated_at: new Date().toISOString() };
+    if (status === "succeeded" && typeof outputUrl === "string" && /^https:\/\//i.test(outputUrl)) update.output_url = outputUrl.slice(0, 2048);
+    if (status === "failed" || status === "canceled") {
+      await refundAiToolCharge(jobId, "Image generation failed; wallet refunded.").catch(() => false);
+      update.status = "failed";
+      update.error_message = String(prediction.error || "Image generation failed; any wallet charge has been refunded.").slice(0, 256);
+    }
+    await usagePatchRow("icha_ai_tool_ledger", jobId, update);
+    return res.json({ jobId, status: update.status, outputUrl: update.output_url || job.output_url || "", error: update.error_message || "" });
+  } catch (_) { return res.status(503).json({ error: "Could not check this image project." }); }
+});
+app.post("/api/voice/generate", async (req, res) => {
+  let jobId = "";
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in before generating speech." });
+    const text = String(req.body?.text || "").trim();
+    const language = String(req.body?.language || "auto").toLowerCase();
+    if (!text || text.length > 5000) return res.status(400).json({ error: "Enter text containing 1 to 5,000 characters." });
+    const allowedLanguages = new Set(["auto", "en", "ha", "yo", "ig", "fr", "ar", "es"]);
+    if (!allowedLanguages.has(language)) return res.status(400).json({ error: "Please select a supported language." });
+    if (language === "ig") return res.status(422).json({ error: "Igbo speech is not currently confirmed by this voice provider. Please use Auto or another supported language." });
+    if (!process.env.ELEVENLABS_API_KEY || !process.env.ELEVENLABS_DEFAULT_VOICE_ID) return res.status(503).json({ error: "Voice generation needs an ElevenLabs API key and a configured default voice ID. No charge has been made." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready." });
+    const amountNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
+    jobId = "vox_" + crypto.randomBytes(16).toString("hex");
+    await reserveAiToolCharge({ userId: current.account.$id, jobId, tool: "voice", amountNgn, characters: text.length });
+    const body = { text, model_id: "eleven_v4" };
+    if (language !== "auto") body.language_code = language;
+    let providerResponse;
+    try {
+      providerResponse = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(process.env.ELEVENLABS_DEFAULT_VOICE_ID) + "?output_format=mp3_44100_128", {
+        method: "POST", headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "Content-Type": "application/json", Accept: "audio/mpeg" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(90000)
+      });
+    } catch (_) {
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Voice provider response timed out; wallet reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", error: "The voice provider timed out. Your charge is held pending review; please do not submit the same request again yet." });
+    }
+    if (!providerResponse.ok) {
+      if (providerResponse.status >= 400 && providerResponse.status < 500) {
+        await refundAiToolCharge(jobId, "Voice provider rejected the request; wallet refunded.").catch(() => false);
+        return res.status(502).json({ error: "Voice provider rejected this language or voice. Any wallet charge has been refunded." });
+      }
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Voice provider server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", error: "Voice provider is temporarily unavailable. Your reservation is held safely." });
+    }
+    const audio = Buffer.from(await providerResponse.arrayBuffer());
+    if (!audio.length || audio.length > 25 * 1024 * 1024) {
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Unexpected audio response size; reservation retained for support review.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", error: "Audio result could not be safely delivered. Your reservation is held for review." });
+    }
+    await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "succeeded", updated_at: new Date().toISOString() });
+    res.set("Content-Type", "audio/mpeg");
+    res.set("Content-Disposition", 'attachment; filename="icha-voice.mp3"');
+    res.set("X-ICHA-Job-Id", jobId);
+    res.set("X-ICHA-Charged-NGN", String(amountNgn));
+    return res.send(audio);
+  } catch (error) {
+    return res.status(Number(error.statusCode) || 503).json({ error: error.message || "Could not generate speech safely." });
+  }
+});
+
 function currentMonthKey() {
   const now = new Date();
   return now.getUTCFullYear() + "-" + String(now.getUTCMonth() + 1).padStart(2, "0");
