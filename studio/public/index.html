@@ -184,7 +184,25 @@ body.is-authenticated #wallet-panel{margin-top:18px}
  body.is-authenticated header.wrap{position:sticky;top:0}
 }
 \n[hidden]{display:none!important}
-</style>
+
+/* Final responsive and authentication visibility safeguards */
+[hidden]{display:none!important}
+body:not(.is-authenticated) #customer-dashboard,
+body:not(.is-authenticated) #wallet-panel{display:none!important}
+#customer-dashboard[hidden],#wallet-panel[hidden],#account-details[hidden]{display:none!important}
+header.wrap{visibility:visible}
+@media(max-width:700px){
+ header.wrap{display:flex!important;visibility:visible!important;position:relative;min-height:68px;height:auto;flex-wrap:wrap;gap:10px;padding-top:10px;padding-bottom:10px}
+ header.wrap .brand{display:flex!important;visibility:visible!important}
+ #site-menu-toggle{display:block!important;visibility:visible!important;margin-left:auto}
+ header.wrap #site-nav{display:none;position:absolute;top:calc(100% + 6px);right:16px;left:auto;z-index:80;min-width:190px;padding:12px;border:1px solid #ffffff24;border-radius:12px;background:#111c30;box-shadow:0 14px 35px #0008;flex-direction:column;align-items:stretch;gap:8px}
+ header.wrap #site-nav.mobile-open{display:flex!important}
+ header.wrap #site-nav a{display:block!important;padding:9px 8px}
+ header.wrap #site-nav .pill{text-align:center}
+ body.is-authenticated header.wrap #site-nav{display:none}
+ body.is-authenticated header.wrap #site-nav.mobile-open{display:flex!important}
+}
+
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://studio.tanphat.shop/#organization","name":"ICHA GLOBAL LIMITED","url":"https://studio.tanphat.shop/"},{"@type":"WebSite","@id":"https://studio.tanphat.shop/#website","url":"https://studio.tanphat.shop/","name":"ICHA AI Studio","publisher":{"@id":"https://studio.tanphat.shop/#organization"},"inLanguage":"en"}]}</script>
 </head>
 <body>
