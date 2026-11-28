@@ -262,7 +262,7 @@ async function ensureCustomerProfile(account) {
     const expectedRead = `read("user:${account.$id}")`;
     const permissions = Array.isArray(profile.$permissions) ? profile.$permissions : [];
     const hasExpectedRead = permissions.includes(expectedRead);
-    const hasUnsafeWrite = permissions.some((permission) => /^(create|update|delete)\\(/.test(String(permission)));
+    const hasUnsafeWrite = permissions.some((permission) => ["create(", "update(", "delete("].some((prefix) => String(permission).startsWith(prefix)));
     if (!hasExpectedRead || hasUnsafeWrite) {
       const secured = await fetch(rowUrl, {
         method: "PATCH",
