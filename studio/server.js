@@ -16,7 +16,8 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use((req, res, next) => {
   const cookies = req.headers.cookie || "";
   const match = cookies.match(/(?:^|;\s*)icha_device=([^;]+)/);
-  let token = match ? decodeURIComponent(match[1]) : "";
+  let token = "";
+  if (match) { try { token = decodeURIComponent(match[1]); } catch (_) { token = ""; } }
   if (!/^[a-f0-9]{64}$/.test(token)) {
     token = crypto.randomBytes(32).toString("hex");
     res.cookie("icha_device", token, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 365 * 24 * 60 * 60 * 1000 });
@@ -209,15 +210,17 @@ async function recordTrialDevice(userId, deviceToken) {
     const row = await lookup.json();
     const reused = row.first_user_id !== userId;
     if (reused) {
-      await fetch(base + "/" + encodeURIComponent(rowId), {
+      const updated = await fetch(base + "/" + encodeURIComponent(rowId), {
         method: "PATCH", headers, signal: AbortSignal.timeout(10000),
         body: JSON.stringify({ data: { account_count: Number(row.account_count || 1) + 1, last_seen: now, reused: true } })
       });
+      if (!updated.ok) throw new Error("Trial device reuse could not be recorded.");
     } else {
-      await fetch(base + "/" + encodeURIComponent(rowId), {
+      const updated = await fetch(base + "/" + encodeURIComponent(rowId), {
         method: "PATCH", headers, signal: AbortSignal.timeout(10000),
         body: JSON.stringify({ data: { last_seen: now } })
       });
+      if (!updated.ok) throw new Error("Trial device last-seen update failed.");
     }
     return { previouslySeen: true, reusedByAnotherAccount: reused, accountCount: Number(row.account_count || 1) + (reused ? 1 : 0) };
   }
