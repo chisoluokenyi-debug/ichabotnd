@@ -534,9 +534,9 @@ async function usageFindClaimByDevice(deviceHash) {
   const body = await response.json().catch(() => ({}));
   return (body.rows || [])[0] || null;
 }
-async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey }) {
+async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey, allowFree = true }) {
   const claimRowId = "u_" + crypto.createHash("sha256").update(userId).digest("hex").slice(0, 32);
-  let free = !(await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId));
+  let free = allowFree && !(await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId));
   const now = new Date().toISOString();
   for (let attempt = 0; attempt < 3; attempt++) {
     const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 120 }) });
@@ -621,9 +621,14 @@ app.post("/api/video/generate", async (req, res) => {
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "The durable usage ledger is not ready. No generation was started." });
     const userId = current.account.$id;
     const deviceHash = crypto.createHash("sha256").update(req.ichaDeviceToken).digest("hex");
+    // Enforce the durable device-to-account signal at the point of free-claim,
+    // not only in a background registration task. A second account on the same
+    // browser/device must use the paid route; it cannot claim another free video.
+    const deviceCheck = await recordTrialDevice(userId, req.ichaDeviceToken);
+    const allowFree = !deviceCheck.reusedByAnotherAccount;
     const jobId = "j_" + crypto.randomBytes(16).toString("hex");
     const monthKey = currentMonthKey();
-    const reservation = await stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey });
+    const reservation = await stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey, allowFree });
     let providerResponse;
     try {
       providerResponse = await fetch("https://api.replicate.com/v1/models/minimax/video-01/predictions", {
