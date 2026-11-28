@@ -256,14 +256,22 @@ async function ensureCustomerProfile(account) {
   };
   const existing = await fetch(rowUrl, { headers, signal: AbortSignal.timeout(10000) });
   if (existing.ok) {
-    // Keep profile rows readable by their owner, but never owner-editable.
-    const secured = await fetch(rowUrl, {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ permissions: [`read("user:${account.$id}")`] }),
-      signal: AbortSignal.timeout(10000)
-    });
-    if (!secured.ok) throw new Error("Customer profile permissions could not be secured.");
+    // Existing rows created by this service already have owner-read-only access.
+    // Only repair permissions when they are missing or broader than intended.
+    const profile = await existing.json().catch(() => ({}));
+    const expectedRead = `read("user:${account.$id}")`;
+    const permissions = Array.isArray(profile.$permissions) ? profile.$permissions : [];
+    const hasExpectedRead = permissions.includes(expectedRead);
+    const hasUnsafeWrite = permissions.some((permission) => /^(create|update|delete)\\(/.test(String(permission)));
+    if (!hasExpectedRead || hasUnsafeWrite) {
+      const secured = await fetch(rowUrl, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ permissions: [expectedRead] }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!secured.ok) throw new Error("Customer profile permissions could not be secured.");
+    }
     return true;
   }
   if (existing.status !== 404) {
