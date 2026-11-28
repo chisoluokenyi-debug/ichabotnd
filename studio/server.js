@@ -530,6 +530,15 @@ async function usagePatchRow(tableId, rowId, data) {
   if (!response.ok) throw new Error("Usage ledger update failed with HTTP " + response.status);
   return response.json().catch(() => ({}));
 }
+async function usageFindClaimByDevice(deviceHash) {
+  const query = JSON.stringify({ method: "equal", column: "device_hash", values: [deviceHash] });
+  const url = usageTableUrl(FREE_VIDEO_CLAIMS_TABLE_ID) + "/rows?" +
+    new URLSearchParams({ "queries[]": query, limit: "1" }).toString();
+  const response = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("Could not check the free-video device claim.");
+  const body = await response.json().catch(() => ({}));
+  return (body.rows || [])[0] || null;
+}
 async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey }) {
   const claimRowId = "u_" + crypto.createHash("sha256").update(userId).digest("hex").slice(0, 32);
   const existingClaim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId);
@@ -565,9 +574,12 @@ async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, promp
       }).catch(() => {});
       const message = String(stagedBody.message || "").toLowerCase();
       if (staged.status === 409 || message.includes("unique") || message.includes("duplicate")) {
-        const claim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId);
-        if (claim) {
-          const error = new Error("Your one lifetime free video has already been used.");
+        const [claim, deviceClaim] = await Promise.all([
+          usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId),
+          usageFindClaimByDevice(deviceHash)
+        ]);
+        if (claim || deviceClaim) {
+          const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account. Sign in to the original account to continue.");
           error.statusCode = 409; throw error;
         }
         continue;
@@ -581,9 +593,12 @@ async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, promp
     const committedBody = await committed.json().catch(() => ({}));
     if (!committed.ok || committedBody.status === "failed") {
       const message = String(committedBody.message || "").toLowerCase();
-      const claim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId).catch(() => null);
-      if (claim) {
-        const error = new Error("Your one lifetime free video has already been used.");
+      const [claim, deviceClaim] = await Promise.all([
+        usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId).catch(() => null),
+        usageFindClaimByDevice(deviceHash).catch(() => null)
+      ]);
+      if (claim || deviceClaim) {
+        const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account. Sign in to the original account to continue.");
         error.statusCode = 409; throw error;
       }
       if (committed.status === 409 || message.includes("unique") || message.includes("duplicate") || message.includes("conflict")) continue;
