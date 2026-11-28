@@ -173,16 +173,7 @@ async function ensureTrialDeviceTable() {
   const base = appwriteBase() + "/tablesdb/" + db + "/tables/" + DEVICE_TABLE_ID;
   try {
     const existing = await fetch(base, { headers, signal: AbortSignal.timeout(10000) });
-    if (existing.ok) {
-    // Wallet credits are server-managed: customers may read their profile but must not edit it.
-    const secured = await fetch(rowUrl, {
-      method: "PATCH", headers,
-      body: JSON.stringify({ permissions: [`read("user:${account.$id}")`] }),
-      signal: AbortSignal.timeout(10000)
-    });
-    if (!secured.ok) throw new Error("Customer profile permissions could not be secured.");
-    return true;
-  }
+    if (existing.ok) return true;
     if (existing.status !== 404) return false;
     const created = await fetch(appwriteBase() + "/tablesdb/" + db + "/tables", {
       method: "POST", headers, signal: AbortSignal.timeout(15000),
@@ -258,7 +249,17 @@ async function ensureCustomerProfile(account) {
     "Content-Type": "application/json"
   };
   const existing = await fetch(rowUrl, { headers, signal: AbortSignal.timeout(10000) });
-  if (existing.ok) return true;
+  if (existing.ok) {
+    // Keep profile rows readable by their owner, but never owner-editable.
+    const secured = await fetch(rowUrl, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ permissions: [`read("user:${account.$id}")`] }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!secured.ok) throw new Error("Customer profile permissions could not be secured.");
+    return true;
+  }
   if (existing.status !== 404) {
     throw new Error("Customer profile lookup failed with HTTP " + existing.status);
   }
