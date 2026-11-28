@@ -284,7 +284,7 @@ async function ensureCustomerProfile(account) {
   throw new Error("Customer profile creation failed with HTTP " + created.status);
 }
 
-const ensureWalletTable = require("./payments").registerPaymentRoutes(app, requireAccount, appwriteBase);
+const ensureWalletTable = require("./payments").registerPaymentRoutes(app, requireAccount, appwriteBase, ensureCustomerProfile);
 app.post("/api/auth/register", async (req, res) => {
   const name = String(req.body?.name || "").trim().slice(0, 128);
   const email = String(req.body?.email || "").trim().toLowerCase();
