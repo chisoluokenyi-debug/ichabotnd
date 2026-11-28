@@ -344,7 +344,7 @@ header.wrap{visibility:visible}
 
   <section class="features wrap" id="how" style="padding-top:0">
     <h2 class="section-title">Made for your next big idea</h2>
-    <p class="section-lead">ICHA AI Studio is a separate product from ICHA BOT, built under ICHA GLOBAL LIMITED. Video generation is available with one lifetime free video per customer account and a strict shared ₦3,000 monthly AI budget. Image, voice and live payments are not launched.</p>
+    <p class="section-lead">ICHA AI Studio is a separate product from ICHA BOT, built under ICHA GLOBAL LIMITED. Image-to-video is available with one lifetime free video per customer account, subject to the ₦3,000 monthly AI budget. AI image generation, voice generation and live payments are not launched.</p>
   </section>
 </main>
 <footer><div class="wrap foot"><span>© <span id="year"></span> ICHA AI Studio · ICHA GLOBAL LIMITED</span><span>Use voice cloning only with the speaker’s consent.</span><span><a href="/about.html">About</a> · <a href="/privacy.html">Privacy</a> · <a href="/terms.html">Terms</a> · <a href="/contact.html">Contact</a></span></div></footer>
@@ -454,7 +454,7 @@ async function refreshVideoUsage(){
   if(!r.ok)throw new Error(d.error||"Video availability is temporarily unavailable.");
   status.textContent=(d.freeVideoAvailable?"Your lifetime free video is available. ":"Your lifetime free video has already been used. ")+
    "Monthly budget reserved: ₦"+Number(d.reservedThisMonthNgn).toLocaleString("en-NG")+" of ₦"+Number(d.monthlyBudgetNgn).toLocaleString("en-NG")+
-   ". Remaining: ₦"+Number(d.remainingBudgetNgn).toLocaleString("en-NG")+". Video: "+d.videoDurationSeconds+" seconds, "+d.videoResolution+".";
+   ". Remaining: ₦"+Number(d.remainingBudgetNgn).toLocaleString("en-NG")+". Video: "+d.videoDurationSeconds+" seconds.";
   button.disabled=!d.freeVideoAvailable||d.remainingBudgetNgn<d.perVideoBudgetReservationNgn;
   if(!d.freeVideoAvailable)button.textContent="Free video already used";
   else if(d.remainingBudgetNgn<d.perVideoBudgetReservationNgn)button.textContent="Monthly budget reached";
