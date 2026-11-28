@@ -122,7 +122,9 @@ function sessionFrom(req) { return req.cookies?.[SESSION_COOKIE] || req.headers[
 app.use((req, _res, next) => {
   const cookie = req.headers.cookie || "";
   const match = cookie.match(/(?:^|;\s*)icha_session=([^;]+)/);
-  req.cookies = { [SESSION_COOKIE]: match ? decodeURIComponent(match[1]) : "" };
+  let sessionValue = "";
+  if (match) { try { sessionValue = decodeURIComponent(match[1]); } catch (_) { sessionValue = ""; } }
+  req.cookies = { [SESSION_COOKIE]: sessionValue };
   next();
 });
 async function accountRequest(pathname, options = {}, session = "") {
@@ -171,7 +173,16 @@ async function ensureTrialDeviceTable() {
   const base = appwriteBase() + "/tablesdb/" + db + "/tables/" + DEVICE_TABLE_ID;
   try {
     const existing = await fetch(base, { headers, signal: AbortSignal.timeout(10000) });
-    if (existing.ok) return true;
+    if (existing.ok) {
+    // Wallet credits are server-managed: customers may read their profile but must not edit it.
+    const secured = await fetch(rowUrl, {
+      method: "PATCH", headers,
+      body: JSON.stringify({ permissions: [`read("user:${account.$id}")`] }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!secured.ok) throw new Error("Customer profile permissions could not be secured.");
+    return true;
+  }
     if (existing.status !== 404) return false;
     const created = await fetch(appwriteBase() + "/tablesdb/" + db + "/tables", {
       method: "POST", headers, signal: AbortSignal.timeout(15000),
@@ -264,7 +275,7 @@ async function ensureCustomerProfile(account) {
         credits: 0,
         created_at: new Date().toISOString()
       },
-      permissions: [`read("user:${account.$id}")`, `update("user:${account.$id}")`]
+      permissions: [`read("user:${account.$id}")`]
     }),
     signal: AbortSignal.timeout(12000)
   });
