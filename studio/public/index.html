@@ -5,18 +5,18 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#090d18">
 <meta name="robots" content="index,follow,max-image-preview:large">
-<meta name="description" content="Explore ICHA AI Studio, a creator platform in development for AI video and voice tools. Read practical guides on short-video planning, mobile exports and responsible voiceovers.">
+<meta name="description" content="Create a free 6-second 480P AI video with ICHA AI Studio. One lifetime free video per account, protected by a ₦3,000 monthly AI budget.">
 <link rel="canonical" href="https://studio.tanphat.shop/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="ICHA AI Studio">
-<meta property="og:title" content="ICHA AI Studio | AI Video and Voice Studio Preview">
-<meta property="og:description" content="Explore ICHA AI Studio and practical creator guides for short videos, mobile exports and responsible voiceovers.">
+<meta property="og:title" content="ICHA AI Studio | Free AI Video Creator">
+<meta property="og:description" content="Create free AI videos with ICHA AI Studio. One lifetime free video per account, protected by a monthly spending limit.">
 <meta property="og:url" content="https://studio.tanphat.shop/">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="ICHA AI Studio | AI Video and Voice Studio Preview">
 <meta name="twitter:description" content="Explore ICHA AI Studio and practical creator guides for short videos, mobile exports and responsible voiceovers.">
 
-<title>ICHA AI Studio | AI Video &amp; Voice Studio Preview</title>
+<title>ICHA AI Studio | AI Video Creator</title>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -256,9 +256,9 @@ header.wrap{visibility:visible}
           <h3>Welcome to your dashboard</h3>
           <p>Manage your ICHA AI Studio account from this menu.</p>
           <div class="dashboard-cards">
-            <div class="dashboard-card"><strong>AI video</strong><small>Create videos from your ideas.</small><span class="dashboard-coming">Coming soon</span></div>
+            <div class="dashboard-card"><strong>AI video</strong><small>Create videos from your ideas.</small><span class="dashboard-coming">Open Video menu</span></div>
             <div class="dashboard-card"><strong>Voice studio</strong><small>Voice tools with speaker permission.</small><span class="dashboard-coming">Coming soon</span></div>
-            <div class="dashboard-card"><strong>My projects</strong><small>Your generated work will appear here when generation launches.</small><span class="dashboard-coming">Not active yet</span></div>
+            <div class="dashboard-card"><strong>My projects</strong><small>Your video requests and results are saved here.</small><span class="dashboard-coming">View history</span></div>
             <div class="dashboard-card"><strong>Wallet</strong><small>Check your balance and manage deposits.</small><span class="dashboard-coming">Open Wallet menu</span></div>
           </div>
         </section>
@@ -314,7 +314,7 @@ header.wrap{visibility:visible}
     <span class="eyebrow">✦ AI video studio · available now</span>
     <h1>Create your next video with <span class="gradient">ICHA AI Studio.</span></h1>
     <p class="lead">Sign up to claim one free 6-second 480P AI video for lifetime use. Video availability is protected by a strict ₦3,000 monthly AI budget. Image, voice and paid wallet services remain limited or in preparation.</p>
-    <div class="actions"><a class="btn" href="#tools">View planned features</a><a class="btn secondary" href="#how">Launch information</a></div>
+    <div class="actions"><a class="btn" href="#tools">Explore AI tools</a><a class="btn secondary" href="#how">Launch information</a></div>
     <div class="preview">
       <div class="preview-top"><div class="dots"><i></i><i></i><i></i></div><span>ICHA AI Studio / Creative workspace</span><span>Video available</span></div>
       <div class="workspace">
@@ -329,7 +329,7 @@ header.wrap{visibility:visible}
     <h2 class="section-title">Create with ICHA AI Studio</h2>
     <p class="section-lead">Start with your one lifetime free AI video.</p>
     <div class="status" id="setup-status">Checking studio setup…</div>
-    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free 6-second 480P video per customer account for lifetime use. Each video reserves ₦600 from the shared ₦3,000 UTC-month AI budget, allowing up to five budget reservations per month. The offer pauses when the monthly budget is fully reserved. Image and voice generation are not yet enabled. Paystack remains in test mode; do not send real money.</p>
+    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free 6-second 480P video per customer account for lifetime use. Each video reserves ₦750 from the shared ₦3,000 UTC-month AI budget, allowing up to four budget reservations per month. The offer pauses when the monthly budget is fully reserved. Image and voice generation are not yet enabled. Paystack remains in test mode; do not send real money.</p>
     <div class="feature-grid">
       <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: create one free 6-second 480P video after signing in, subject to the monthly budget.</p></article>
       <article class="feature"><div class="icon">♫</div><h3>Voice studio</h3><p>Planned. Voice cloning will require clear, documented permission from the speaker.</p></article>
@@ -535,7 +535,7 @@ fetch("/api/status").then(r=>r.json()).then(s=>{
  const el=document.getElementById("setup-status");
  if(s.generationEnabled && s.usageLedgerReady && s.monthlyAiBudgetEnforced){el.textContent="Video generation is ready. One lifetime free video is available per customer account, protected by the ₦3,000 monthly budget.";el.style.color="#a9e9d8";el.style.borderColor="#54e3d044"}
  else {el.textContent="Studio is online, but video generation is paused until the provider and usage protections are ready."}
-}).catch(()=>{document.getElementById("setup-status").textContent="Studio preview is online."});
+}).catch(()=>{document.getElementById("setup-status").textContent="Studio is online. Refresh this page to check generation availability."});
 </script>
 <script src="/language.js" defer></script>
 </body>
