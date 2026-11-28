@@ -24,26 +24,26 @@ A standalone Node.js web application hosted from the `studio/` folder. It is sep
 - Server-side payment verification and transactional/idempotent wallet crediting.
 - Random first-party browser token and one-way hashed device-reuse signal for assessing repeat free-trial account use.
 - Non-billable Replicate and ElevenLabs connection checks.
-- Replicate MiniMax H3 Lite text-to-video generation: 6 seconds at 480P.
+- Replicate MiniMax Video-01 image-to-video generation: 6-second clips from a customer-uploaded opening image and text prompt.
 - One lifetime free video claim per account and recognized first-party browser token, enforced by unique Appwrite records.
 - Durable Appwrite generation ledger, job status polling and customer-owned project history.
-- Strict monthly budget slots: four reservations of ₦750 each, so reservations cannot exceed ₦3,000 in a UTC calendar month.
+- Strict monthly budget slot: one conservative ₦2,500 reservation per UTC calendar month for image-to-video, keeping total reservations below ₦3,000.
 - Atomic Appwrite transactions that create the free claim, job ledger row and monthly budget slot together.
 
-## Not ready for customer launch
+## Remaining launch checks
 
 The following remain disabled or incomplete:
-- AI image, video, voice and voice-cloning generation.
-- Activation and enforcement of the planned one-lifetime-free-video offer. Device recognition is a risk signal, not proof of identity, and is not yet connected to a generation eligibility decision.
-- Durable generation usage ledger, atomic monthly budget reservations and provider cost ceilings.
-- Customer generation jobs, project history and completed-output storage.
+- AI image generation, voice generation and voice cloning.
+- Real provider generation test with an owner-approved account. This consumes provider credits and must be approved before testing.
+
+
 - Live Paystack payments and collection of real customer funds.
 
-The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each video reserves ₦750 in one of four unique monthly budget slots, enforcing a hard ₦3,000 reservation ceiling even under concurrent requests. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
+The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each image-to-video generation reserves ₦2,500 in one unique monthly budget slot, enforcing the ₦3,000 reservation ceiling. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
 
 The lifetime allowance is enforced per Appwrite account and recognized first-party browser token. The browser token is an abuse signal, not proof of a unique person; clearing cookies or changing browsers/devices can weaken device-based detection. Account-level one-time claims remain durable.
 
-The video model is Replicate's official MiniMax H3 Lite at 480P, 6 seconds. Its published 480P list price is $0.025 per output second (a temporary promotional rate may differ). The server reserves ₦750 per job using the model list price ($0.025 per second at 480P), a stress exchange rate of ₦2,500/USD and a 2x buffer. This permits at most four reservations per UTC month. Review provider invoices and FX rates before changing this reserve or model settings.
+The image-to-video model is Replicate's official MiniMax Video-01. Its published price is $0.50 per output video. The server reserves ₦2,500 per job using a stress exchange rate of ₦2,500/USD and a 2x buffer. This permits one reservation per UTC month under the ₦3,000 cap. Review provider invoices and FX rates before changing this reserve or model settings.
 
 ## Database choice: Appwrite
 
@@ -94,4 +94,4 @@ Before enabling any paid or public generation:
 - Test registration, login, logout, password recovery, wallet test checkout, payment callbacks, duplicate webhooks and failure paths.
 - Do not enable live payments until Paystack live credentials, webhook verification and a real low-value end-to-end payment test are approved.
 - Run a real video generation test with an owner-approved test account before announcing general availability; that test consumes provider credits.
-- Keep image, voice and voice-cloning generation disabled until each has its own cost, safety and usage controls.
+- Keep voice and voice-cloning generation disabled until each has its own cost, safety and usage controls. Image-to-video uses the existing video usage ledger and monthly budget reservation.
