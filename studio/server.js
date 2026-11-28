@@ -197,7 +197,7 @@ async function ensureTrialDeviceTable() {
   }
 }
 let trialDeviceTableReady = false;
-async function recordTrialDevice(userId, deviceToken) {
+async function recordTrialDevice(userId, deviceToken, conflictRetry = 0) {
   // Retry table provisioning on demand if startup provisioning was temporarily unavailable.
   if (!trialDeviceTableReady) trialDeviceTableReady = await ensureTrialDeviceTable();
   if (!trialDeviceTableReady) throw new Error("Trial device checks are not ready.");
@@ -234,7 +234,7 @@ async function recordTrialDevice(userId, deviceToken) {
     body: JSON.stringify({ rowId, data: { device_hash: hash, first_user_id: userId, account_count: 1, first_seen: now, last_seen: now, reused: false }, permissions: [] })
   });
   if (created.ok) return { previouslySeen: false, reusedByAnotherAccount: false, accountCount: 1 };
-  if (created.status === 409) return recordTrialDevice(userId, deviceToken);
+  if (created.status === 409 && conflictRetry < 2) return recordTrialDevice(userId, deviceToken, conflictRetry + 1);
   throw new Error("Trial device record could not be saved.");
 }
 
