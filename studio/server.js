@@ -10,6 +10,7 @@ const PORT = process.env.PORT || 3000;
 const FREE_VIDEO_LIMIT_PER_CUSTOMER = 1;
 const FREE_VIDEO_POLICY = "lifetime";
 const MONTHLY_MAINTENANCE_FEE_NGN = 3000;
+const PAID_VIDEO_PRICE_NGN = 765;
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 // First-party random device token: no canvas, browser fingerprint, or phone number.
@@ -425,7 +426,7 @@ const VIDEO_SECONDS = 6;
 const VIDEO_RESOLUTION = "AUTO";
 // Reserve at the undiscounted model list price, using a deliberately high
 // FX assumption and 60% headroom. This is a conservative per-job ceiling.
-const VIDEO_RESERVE_NGN = 2500; // $0.50/output x ₦2,500/USD x 2x safety buffer.
+const VIDEO_RESERVE_NGN = PAID_VIDEO_PRICE_NGN; // Per-video wallet charge.
 let usageLedgerReady = false;
 let monthlyBudgetReady = false;
 let freeVideoClaimsReady = false;
@@ -457,7 +458,7 @@ async function ensureUsageTable(tableId, name, columns, indexes) {
   throw new Error("Appwrite table setup failed: " + tableId + " HTTP " + created.status + " " + String(detail.message || "").slice(0, 120));
 }
 async function ensureUsageLedgerTables() {
-  if (usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady) return true;
+  if (usageLedgerReady && freeVideoClaimsReady) return true;
   if (usageTablesProvisioning) return usageTablesProvisioning;
   usageTablesProvisioning = (async () => {
     const required = ["APPWRITE_ENDPOINT", "APPWRITE_PROJECT_ID", "APPWRITE_DATABASE_ID", "APPWRITE_API_KEY"];
@@ -485,16 +486,7 @@ async function ensureUsageLedgerTables() {
       { key: "ledger_month", type: "key", attributes: ["month_key"] }
     ]);
     usageLedgerReady = true;
-    await ensureUsageTable(MONTHLY_BUDGET_TABLE_ID, "ICHA Monthly AI Budget Slots", [
-      { key: "month_key", type: "string", size: 7, required: true },
-      { key: "slot_number", type: "integer", required: true },
-      { key: "job_id", type: "string", size: 64, required: true },
-      { key: "reserved_ngn", type: "integer", required: true },
-      { key: "created_at", type: "datetime", required: true }
-    ], [
-      { key: "unique_month_slot", type: "unique", attributes: ["month_key", "slot_number"] },
-      { key: "unique_budget_job", type: "unique", attributes: ["job_id"] }
-    ]);
+    // Legacy monthly AI budget storage is retained but is no longer a generation gate.
     monthlyBudgetReady = true;
     await ensureUsageTable(FREE_VIDEO_CLAIMS_TABLE_ID, "ICHA Lifetime Free Video Claims", [
       { key: "user_id", type: "string", size: 36, required: true },
@@ -595,12 +587,13 @@ function currentMonthKey() {
 app.get("/api/video/usage", async (req, res) => {
   try {
     const current = await requireAccount(req);
-    if (!current) return res.status(401).json({ error: "Please sign in to view your free video." });
-    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Usage protection is being prepared. Please try again shortly." });
+    if (!current) return res.status(401).json({ error: "Please sign in to view video pricing." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Usage protection is being prepared." });
     const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
     const claim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId);
-    return res.json({ freeVideoAvailable: !claim, freeVideoLimitPerCustomer: 1, freeVideoPolicy: "lifetime", maintenanceSubscriptionNgn: MONTHLY_MAINTENANCE_FEE_NGN, maintenanceSubscriptionPeriod: "monthly", videoDurationSeconds: VIDEO_SECONDS, videoResolution: VIDEO_RESOLUTION });
-  } catch (_) { return res.status(503).json({ error: "Could not read the usage ledger." }); }
+    const profile = await usageGetRow(PROFILE_TABLE_ID, current.account.$id);
+    return res.json({ freeVideoAvailable: !claim, paidVideoPriceNgn: PAID_VIDEO_PRICE_NGN, walletBalanceNgn: Number(profile.credits || 0), monthlyVideoLimit: null, maintenanceSubscriptionNgn: MONTHLY_MAINTENANCE_FEE_NGN, maintenanceSubscriptionPeriod: "monthly", videoDurationSeconds: VIDEO_SECONDS, videoResolution: VIDEO_RESOLUTION });
+  } catch (_) { return res.status(503).json({ error: "Could not read your video and wallet details." }); }
 });
 app.post("/api/video/generate", async (req, res) => {
   try {
@@ -619,7 +612,7 @@ app.post("/api/video/generate", async (req, res) => {
     const reservation = await stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey });
     let providerResponse;
     try {
-      providerResponse = await fetch("https://api.replicate.com/v1/models/minimax/h3-lite/predictions", {
+      providerResponse = await fetch("https://api.replicate.com/v1/models/minimax/video-01/predictions", {
         method: "POST",
         headers: {
           Authorization: "Bearer " + process.env.REPLICATE_API_TOKEN,
@@ -843,8 +836,8 @@ app.get("/api/provider-check", async (_req, res) => {
   res.json({
     providers: result,
     allConnected: result.replicate.connected && result.elevenlabs.connected,
-    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
-    note: "Provider connectivity is diagnostic only. Video generation is available only when the durable free-claim and monthly budget slot ledger are ready."
+    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && freeVideoClaimsReady),
+    note: "Provider connectivity is diagnostic only. Video generation requires the provider and durable usage/free-claim ledgers. Paid generations cost NGN 765 each and are wallet-funded."
   });
 });
 
@@ -859,7 +852,7 @@ app.get("*", (_req, res) => {
 ensureCustomerProfileTable();
 ensureWalletTable();
 ensureTrialDeviceTable().then((ready) => { trialDeviceTableReady = ready; if (ready) console.log("ICHA trial device checks ready."); });
-ensureUsageLedgerTables().then((ready) => { if (ready) console.log("ICHA durable usage ledger and monthly budget ready."); });
+ensureUsageLedgerTables().then((ready) => { if (ready) console.log("ICHA durable usage and lifetime free-video ledgers ready."); });
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("ICHA AI Studio listening on port " + PORT);
