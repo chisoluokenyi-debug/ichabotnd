@@ -224,7 +224,9 @@ async function recordTrialDevice(userId, deviceToken) {
       });
       if (!updated.ok) throw new Error("Trial device last-seen update failed.");
     }
-    return { previouslySeen: true, reusedByAnotherAccount: reused, accountCount: Number(row.account_count || 1) + (reused ? 1 : 0) };
+    // Once another account has appeared on this browser, keep that risk signal
+    // visible even when the original account signs in again later.
+    return { previouslySeen: true, reusedByAnotherAccount: Boolean(row.reused || reused), accountCount: Number(row.account_count || 1) + (reused ? 1 : 0) };
   }
   if (lookup.status !== 404) throw new Error("Trial device lookup failed.");
   const created = await fetch(base, {
