@@ -25,7 +25,7 @@ app.use((req, res, next) => {
   req.ichaDeviceToken = token;
   next();
 });
-app.use(express.json({ limit: "1mb", verify(req, _res, buffer) { if (req.originalUrl.startsWith("/api/paystack/webhook")) req.rawBody = Buffer.from(buffer); } }));
+app.use(express.json({ limit: "2mb", verify(req, _res, buffer) { if (req.originalUrl.startsWith("/api/paystack/webhook")) req.rawBody = Buffer.from(buffer); } }));
 app.use(express.static(path.join(__dirname, "public")));
 
 
@@ -420,12 +420,12 @@ app.post("/api/auth/logout", async (req, res) => {
 const USAGE_LEDGER_TABLE_ID = "icha_ai_usage_ledger";
 const MONTHLY_BUDGET_TABLE_ID = "icha_ai_monthly_budget_slots";
 const FREE_VIDEO_CLAIMS_TABLE_ID = "icha_free_video_claims";
-const VIDEO_MODEL = "minimax/h3-lite";
+const VIDEO_MODEL = "minimax/video-01";
 const VIDEO_SECONDS = 6;
-const VIDEO_RESOLUTION = "480P";
+const VIDEO_RESOLUTION = "AUTO";
 // Reserve at the undiscounted model list price, using a deliberately high
 // FX assumption and 60% headroom. This is a conservative per-job ceiling.
-const VIDEO_RESERVE_NGN = 750; // 6s x $0.025/s list price, FX stress assumption ₦2,500/USD, then 2x headroom.
+const VIDEO_RESERVE_NGN = 2500; // $0.50/output x ₦2,500/USD x 2x safety buffer.
 let usageLedgerReady = false;
 let monthlyBudgetReady = false;
 let freeVideoClaimsReady = false;
@@ -666,7 +666,9 @@ app.post("/api/video/generate", async (req, res) => {
     const current = await requireAccount(req);
     if (!current) return res.status(401).json({ error: "Please sign in before creating your free video." });
     const prompt = String(req.body?.prompt || "").trim();
-    if (prompt.length < 10 || prompt.length > 1000) return res.status(400).json({ error: "Describe your video in 10 to 1,000 characters." });
+    const imageData = String(req.body?.imageData || "");
+    if (prompt.length < 10 || prompt.length > 1000) return res.status(400).json({ error: "Describe the movement or scene in 10 to 1,000 characters." });
+    if (!/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(imageData) || imageData.length > 900000) return res.status(400).json({ error: "Upload a JPG, PNG or WebP image under 900 KB after compression." });
     if (!process.env.REPLICATE_API_TOKEN) return res.status(503).json({ error: "Video generation provider is not configured." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "The durable usage ledger is not ready. No generation was started." });
     const userId = current.account.$id;
@@ -683,7 +685,7 @@ app.post("/api/video/generate", async (req, res) => {
           "Content-Type": "application/json",
           "Cancel-After": "180s"
         },
-        body: JSON.stringify({ input: { prompt, duration: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, ratio: "16:9" } }),
+        body: JSON.stringify({ input: { prompt, first_frame_image: imageData, prompt_optimizer: true } }),
         signal: AbortSignal.timeout(20000)
       });
     } catch (_) {
@@ -792,7 +794,7 @@ app.get("/api/status", (_req, res) => {
     videoDurationSeconds: VIDEO_SECONDS,
     videoResolution: VIDEO_RESOLUTION,
     perVideoBudgetReservationNgn: VIDEO_RESERVE_NGN,
-    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each lifetime free video reserves NGN 750 atomically against the NGN 3000 UTC-month budget, allowing at most four reservations per UTC month."
+    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each image-to-video request reserves NGN 2500 atomically against the NGN 3000 UTC-month budget, allowing one conservative reservation per month."
   });
 });
 
