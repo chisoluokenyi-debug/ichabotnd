@@ -388,7 +388,7 @@ async function refreshWallet(){
  catch(e){document.getElementById("wallet-balance").textContent=e.message;}
 }
 const originalRefreshAccount=refreshAccount;
-refreshAccount=async function(){await originalRefreshAccount();const signedIn=!accountDetails.hidden;document.getElementById("wallet-panel").hidden=!signedIn;if(signedIn)await refreshWallet();};
+refreshAccount=async function(){await originalRefreshAccount();document.getElementById("wallet-panel").hidden=true;};
 refreshAccount();
 document.getElementById("wallet-fund").addEventListener("click",async()=>{
  const msg=document.getElementById("wallet-message"), amount=Number(document.getElementById("wallet-amount").value);
