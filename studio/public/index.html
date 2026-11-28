@@ -317,7 +317,7 @@ header.wrap{visibility:visible}
   <section class="hero wrap">
     <span class="eyebrow">✦ AI video studio · available now</span>
     <h1>Create your next video with <span class="gradient">ICHA AI Studio.</span></h1>
-    <p class="lead">Sign up to claim one free image-to-video generation for lifetime use. Upload an image, add a prompt and animate it into a 6-second video. The shared monthly AI budget is capped at ₦3,000.</p>
+    <p class="lead">Sign up to claim one free image-to-video generation for lifetime use. Upload an image, add a prompt and animate it into a 6-second video. After your one lifetime free video, each additional video costs NGN 765 from your wallet. There is no monthly video-count limit.</p>
     <div class="actions"><a class="btn" href="#tools">Explore AI tools</a><a class="btn secondary" href="#how">Launch information</a></div>
     <div class="preview">
       <div class="preview-top"><div class="dots"><i></i><i></i><i></i></div><span>ICHA AI Studio / Creative workspace</span><span>Video available</span></div>
@@ -333,7 +333,7 @@ header.wrap{visibility:visible}
     <h2 class="section-title">Create with ICHA AI Studio</h2>
     <p class="section-lead">Start with your one lifetime free AI video.</p>
     <div class="status" id="setup-status">Checking studio setup…</div>
-    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free image-to-video generation per customer account for lifetime use. Each generation reserves ₦2,500 from the shared ₦3,000 UTC-month AI budget. The offer pauses when this month’s budget is reserved. Voice generation and cloning are not yet enabled. Paystack remains in test mode; do not send real money.</p>
+    <p class="section-lead" style="max-width:720px;margin:-12px auto 28px">One free image-to-video generation per customer account for lifetime use. Each additional generation costs NGN 765 from your wallet. There is no monthly video-count limit; your wallet balance determines how many videos you can generate. Voice generation and cloning are not yet enabled. Paystack remains in test mode; do not send real money.</p>
     <div class="feature-grid">
       <article class="feature"><div class="icon">▣</div><h3>AI video generation</h3><p>Available now: upload an image, describe the movement and generate a 6-second video after signing in, with one lifetime free generation per customer.</p></article>
       <article class="feature"><div class="icon">♫</div><h3>Voice studio</h3><p>Planned. Voice cloning will require clear, documented permission from the speaker.</p></article>
@@ -455,8 +455,8 @@ async function refreshVideoUsage(){
   status.textContent=(d.freeVideoAvailable?"Your lifetime free video is available. ":"Your lifetime free video has already been used. ")+
    "Monthly budget reserved: ₦"+Number(d.reservedThisMonthNgn).toLocaleString("en-NG")+" of ₦"+Number(d.monthlyBudgetNgn).toLocaleString("en-NG")+
    ". Remaining: ₦"+Number(d.remainingBudgetNgn).toLocaleString("en-NG")+". Video: "+d.videoDurationSeconds+" seconds.";
-  button.disabled=!d.freeVideoAvailable;
-  if(!d.freeVideoAvailable)button.textContent="Free video already used";
+  button.disabled=false;
+  if(!d.freeVideoAvailable)button.textContent="Generate video — NGN 765";
   else if(d.remainingBudgetNgn<d.perVideoBudgetReservationNgn)button.textContent="Monthly budget reached";
   else button.textContent="Generate my free video";
  }catch(e){status.textContent=e.message;button.disabled=true;}
@@ -512,7 +512,7 @@ document.getElementById("video-form").addEventListener("submit",async event=>{
   button.textContent="Starting video…";message.textContent="Securing your one lifetime free video…";
   const r=await fetch("/api/video/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt,imageData})});
   const d=await r.json();if(!r.ok)throw new Error(d.error||"Could not start video generation.");
-  message.textContent=d.message||"Your image-to-video request has started.";
+  message.textContent=d.message||"Your image-to-video request has started.";await refreshWallet();
   await refreshProjects();await refreshVideoUsage();
   if(d.jobId){
    const tab=document.querySelector('[data-dashboard-tab="projects"]');if(tab)tab.click();let attempts=0;
@@ -522,7 +522,7 @@ document.getElementById("video-form").addEventListener("submit",async event=>{
    setTimeout(poll,12000);
   }
  }catch(e){message.textContent=e.message;await refreshVideoUsage();}
- finally{await refreshVideoUsage();button.disabled=false;button.textContent="Generate my free video";}
+ finally{await refreshVideoUsage();await refreshWallet();button.disabled=false;}
 });
 document.getElementById("refresh-projects-btn").addEventListener("click",refreshProjects);
 
