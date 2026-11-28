@@ -112,9 +112,10 @@ async function verifyPaystack(reference) {
 }
 async function creditVerifiedPayment(reference, expectedUserId) {
   const payment = await getPayment(reference);
+  // Check ownership before revealing whether another customer's reference was paid.
+  if (expectedUserId && payment.user_id !== expectedUserId) throw new Error("Payment does not belong to this account.");
   if (payment.status === "paid") return { credited: true, alreadyCredited: true };
   if (payment.status !== "pending") throw new Error("This payment is not pending.");
-  if (expectedUserId && payment.user_id !== expectedUserId) throw new Error("Payment does not belong to this account.");
 
   const verified = await verifyPaystack(reference);
   const expectedKobo = Number(payment.amount_kobo);
@@ -122,7 +123,7 @@ async function creditVerifiedPayment(reference, expectedUserId) {
       Number(verified.amount) !== expectedKobo ||
       String(verified.currency).toUpperCase() !== "NGN" ||
       String(verified.reference) !== reference ||
-      (verified.metadata && verified.metadata.user_id && verified.metadata.user_id !== payment.user_id)) {
+      (!verified.metadata || String(verified.metadata.user_id || "") !== payment.user_id)) {
     throw new Error("Paystack verification did not match the pending payment.");
   }
 
