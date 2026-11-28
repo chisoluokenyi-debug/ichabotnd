@@ -72,8 +72,52 @@ async function ensurePaymentsTable() {
     return false;
   }
 }
+function paystackMode() {
+  const key = String(process.env.PAYSTACK_SECRET_KEY || "").trim();
+  const detected = key.startsWith("sk_live_") ? "live" : key.startsWith("sk_test_") ? "test" : "";
+  const requested = String(process.env.PAYSTACK_MODE || "").trim().toLowerCase();
+  if (!detected || (requested && requested !== detected)) return "";
+  return detected;
+}
 function paystackConfigured() {
-  return Boolean(process.env.PAYSTACK_SECRET_KEY && process.env.PAYSTACK_SECRET_KEY.startsWith("sk_test_"));
+  return Boolean(paystackMode());
+}
+function validPaystackSignature(req) {
+  const raw = req.rawBody;
+  if (!raw || !Buffer.isBuffer(raw)) return false;
+  const modern = req.headers["paystack-signature"];
+  const webhookSecret = String(process.env.PAYSTACK_WEBHOOK_SECRET || "").trim();
+  if (modern && webhookSecret.startsWith("whsec_")) {
+    let timestamp = null;
+    const signatures = [];
+    for (const part of String(modern).split(",")) {
+      const split = part.trim().split("=");
+      if (split.length < 2) continue;
+      const name = split.shift().trim();
+      const value = split.join("=").trim();
+      if (name === "t") {
+        if (timestamp !== null || !/^\\d+$/.test(value)) return false;
+        timestamp = Number(value);
+      } else if (name === "v1") {
+        const colon = value.indexOf(":");
+        if (colon > 0) signatures.push(value.slice(colon + 1));
+      }
+    }
+    if (timestamp === null || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > 300) return false;
+    const expected = crypto.createHmac("sha512", webhookSecret).update(String(timestamp) + ".").update(raw).digest();
+    return signatures.some((hex) => {
+      if (!/^[0-9a-f]{128}$/.test(hex)) return false;
+      const received = Buffer.from(hex, "hex");
+      return received.length === expected.length && crypto.timingSafeEqual(expected, received);
+    });
+  }
+  const legacy = req.headers["x-paystack-signature"];
+  const secret = String(process.env.PAYSTACK_SECRET_KEY || "").trim();
+  if (!legacy || !secret) return false;
+  if (!/^[0-9a-f]{128}$/i.test(String(legacy))) return false;
+  const expected = crypto.createHmac("sha512", secret).update(raw).digest();
+  const received = Buffer.from(String(legacy), "hex");
+  return received.length === expected.length && crypto.timingSafeEqual(expected, received);
 }
 async function paystackRequest(pathname, body) {
   const response = await fetch("https://api.paystack.co" + pathname, {
@@ -201,8 +245,8 @@ function registerPaymentRoutes(app, requireAccount, appwriteBase, ensureCustomer
       currency: "NGN",
       paymentsEnabled: walletTableReady && paystackConfigured(),
       walletTableReady,
-      mode: "test",
-      note: "Paystack test mode only. Complete a small test checkout before switching to live credentials."
+      mode: paystackMode() || "unconfigured",
+      note: paystackMode() === "live" ? "Paystack live credentials detected. Real deposits are enabled only when the wallet table is ready." : paystackMode() === "test" ? "Paystack test mode. No real deposits will be collected." : "Add a valid Paystack secret key in Render environment variables."
     });
   });
 
@@ -224,7 +268,7 @@ function registerPaymentRoutes(app, requireAccount, appwriteBase, ensureCustomer
     const current = await requireAccount(req).catch(() => null);
     if (!current) return res.status(401).json({ error: "Please sign in before funding your wallet." });
     if (!walletTableReady) return res.status(503).json({ error: "Wallet database is not ready yet." });
-    if (!paystackConfigured()) return res.status(503).json({ error: "Paystack test secret key is not configured." });
+    if (!paystackConfigured()) return res.status(503).json({ error: "Paystack secret key is not configured or PAYSTACK_MODE does not match the key." });
     const amount = Number(req.body && req.body.amountNgn);
     if (!Number.isSafeInteger(amount) || amount < MIN_DEPOSIT_NGN || amount > MAX_DEPOSIT_NGN) {
       return res.status(400).json({ error: "Deposit must be between ₦5,000 and ₦1,000,000." });
@@ -279,13 +323,7 @@ function registerPaymentRoutes(app, requireAccount, appwriteBase, ensureCustomer
   });
 
   app.post("/api/paystack/webhook", async (req, res) => {
-    const signature = req.headers["x-paystack-signature"];
-    const raw = req.rawBody;
-    if (!signature || !raw || !process.env.PAYSTACK_SECRET_KEY) return res.sendStatus(401);
-    const expected = crypto.createHmac("sha512", process.env.PAYSTACK_SECRET_KEY).update(raw).digest("hex");
-    const a = Buffer.from(String(signature));
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.sendStatus(401);
+    if (!validPaystackSignature(req)) return res.sendStatus(401);
     const event = req.body || {};
     if (event.event !== "charge.success" || !event.data || !event.data.reference) return res.sendStatus(200);
     const reference = String(event.data.reference);
