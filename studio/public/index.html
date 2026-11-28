@@ -307,7 +307,7 @@ body.is-authenticated #site-menu-toggle{display:block!important}
         </div>
       </div>
       <div id="wallet-panel" hidden style="margin-top:18px;padding:16px;border:1px solid #54e3d044;border-radius:12px">
-        <h3 style="margin:0 0 8px">My wallet</h3>
+        <h3 style="margin:0 0 8px">My wallet — Deposit money</h3>
         <p id="wallet-balance" style="font-size:22px;font-weight:800;margin:0 0 14px">Balance: checking…</p>
         <label for="wallet-amount">Deposit amount (minimum ₦5,000)</label>
         <input id="wallet-amount" type="number" min="5000" max="1000000" step="100" value="5000" style="display:block;width:100%;margin:6px 0 12px;padding:12px;border-radius:9px;border:1px solid #ffffff30;background:#0b1220;color:white">
@@ -461,7 +461,7 @@ document.querySelectorAll("[data-dashboard-tab]").forEach(button=>button.addEven
  if(tab==="wallet"){walletSection.appendChild(walletPanel);walletPanel.hidden=false;refreshWallet();}
  if(tab==="video"){refreshVideoUsage();}
  if(tab==="projects"){refreshProjects();}
- else {walletPanel.hidden=true;}
+ if(tab!=="wallet"){walletPanel.hidden=true;}
 }));
 
 async function refreshVideoUsage(){
