@@ -708,12 +708,17 @@ app.get("/api/video/jobs/:jobId", async (req, res) => {
       : Array.isArray(outputValue) ? outputValue.find((item) => typeof item === "string") || "" : "";
     const update = { status, updated_at: new Date().toISOString() };
     if (status === "succeeded" && /^https:\/\//i.test(outputUrl)) update.output_url = outputUrl.slice(0, 2048);
-    if (status === "failed" || status === "canceled") {
-      update.error_message = String(prediction.error || "The provider could not complete this video. Your budget reservation remains in place for safety; your lifetime free claim has been released so you can retry.").slice(0, 256);
-      const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
-      await fetch(usageTableUrl(FREE_VIDEO_CLAIMS_TABLE_ID) + "/rows/" + encodeURIComponent(claimRowId), {
-        method: "DELETE", headers: usageHeaders(), signal: AbortSignal.timeout(10000)
-      }).then((claimResponse) => { if (!claimResponse.ok && claimResponse.status !== 404) throw new Error("Free claim release failed."); });
+    if ((status === "failed" || status === "canceled") && job.status !== "failed" && job.status !== "canceled") {
+      if (Number(job.reserved_ngn || 0) > 0) {
+        const refunded = await refundFailedPaidVideo(job);
+        if (!refunded) throw new Error("Paid video refund could not be completed yet.");
+        update.reserved_ngn = 0;
+        update.error_message = String(prediction.error || "Video generation failed. Your NGN 765 wallet charge has been refunded.").slice(0, 256);
+      } else {
+        update.error_message = String(prediction.error || "The provider could not complete this free video. Your free offer has been released so you can retry.").slice(0, 256);
+        const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
+        await fetch(usageTableUrl(FREE_VIDEO_CLAIMS_TABLE_ID) + "/rows/" + encodeURIComponent(claimRowId), { method: "DELETE", headers: usageHeaders(), signal: AbortSignal.timeout(10000) }).then((r) => { if (!r.ok && r.status !== 404) throw new Error("Free claim release failed."); });
+      }
     }
     await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, update);
     return res.json({ jobId, status, outputUrl: update.output_url || job.output_url || "", error: update.error_message || job.error_message || "" });
