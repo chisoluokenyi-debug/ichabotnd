@@ -502,7 +502,7 @@ document.getElementById("video-form").addEventListener("submit",async event=>{
    setTimeout(poll,12000);
   }
  }catch(e){message.textContent=e.message;await refreshVideoUsage();}
- finally{button.textContent="Generate my free video";if(!button.disabled)button.disabled=false;}
+ finally{await refreshVideoUsage();}
 });
 document.getElementById("refresh-projects-btn").addEventListener("click",refreshProjects);
 
