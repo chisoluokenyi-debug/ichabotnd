@@ -416,6 +416,318 @@ app.post("/api/auth/logout", async (req, res) => {
   return res.json({ ok: true });
 });
 
+
+const USAGE_LEDGER_TABLE_ID = "icha_ai_usage_ledger";
+const MONTHLY_BUDGET_TABLE_ID = "icha_ai_monthly_budget";
+const FREE_VIDEO_CLAIMS_TABLE_ID = "icha_free_video_claims";
+const VIDEO_MODEL = "minimax/h3-lite";
+const VIDEO_SECONDS = 6;
+const VIDEO_RESOLUTION = "480P";
+// Reserve at the undiscounted model list price, using a deliberately high
+// FX assumption and 60% headroom. This is a conservative per-job ceiling.
+const VIDEO_RESERVE_NGN = 600;
+let usageLedgerReady = false;
+let monthlyBudgetReady = false;
+let freeVideoClaimsReady = false;
+let usageTablesProvisioning = null;
+
+function usageTableUrl(tableId) {
+  return appwriteBase() + "/tablesdb/" + encodeURIComponent(process.env.APPWRITE_DATABASE_ID) +
+    "/tables/" + encodeURIComponent(tableId);
+}
+function usageHeaders() {
+  return {
+    "X-Appwrite-Project": process.env.APPWRITE_PROJECT_ID,
+    "X-Appwrite-Key": process.env.APPWRITE_API_KEY,
+    "Content-Type": "application/json"
+  };
+}
+async function ensureUsageTable(tableId, name, columns, indexes) {
+  const headers = usageHeaders();
+  const url = usageTableUrl(tableId);
+  const existing = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+  if (existing.ok) return true;
+  if (existing.status !== 404) throw new Error("Appwrite table check failed: " + tableId + " HTTP " + existing.status);
+  const created = await fetch(appwriteBase() + "/tablesdb/" + encodeURIComponent(process.env.APPWRITE_DATABASE_ID) + "/tables", {
+    method: "POST", headers, signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ tableId, name, permissions: [], rowSecurity: false, enabled: true, columns, indexes })
+  });
+  if (created.ok || created.status === 409) return true;
+  const detail = await created.json().catch(() => ({}));
+  throw new Error("Appwrite table setup failed: " + tableId + " HTTP " + created.status + " " + String(detail.message || "").slice(0, 120));
+}
+async function ensureUsageLedgerTables() {
+  if (usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady) return true;
+  if (usageTablesProvisioning) return usageTablesProvisioning;
+  usageTablesProvisioning = (async () => {
+    const required = ["APPWRITE_ENDPOINT", "APPWRITE_PROJECT_ID", "APPWRITE_DATABASE_ID", "APPWRITE_API_KEY"];
+    if (required.some((key) => !process.env[key])) return false;
+    await ensureUsageTable(USAGE_LEDGER_TABLE_ID, "ICHA AI Usage Ledger", [
+      { key: "job_id", type: "string", size: 64, required: true },
+      { key: "user_id", type: "string", size: 36, required: true },
+      { key: "provider", type: "string", size: 32, required: true },
+      { key: "model", type: "string", size: 96, required: true },
+      { key: "prompt", type: "string", size: 1000, required: true },
+      { key: "duration_seconds", type: "integer", required: true },
+      { key: "resolution", type: "string", size: 12, required: true },
+      { key: "month_key", type: "string", size: 7, required: true },
+      { key: "reserved_ngn", type: "integer", required: true },
+      { key: "status", type: "string", size: 24, required: true },
+      { key: "prediction_id", type: "string", size: 64, required: false },
+      { key: "prediction_url", type: "string", size: 512, required: false },
+      { key: "output_url", type: "string", size: 2048, required: false },
+      { key: "error_message", type: "string", size: 256, required: false },
+      { key: "created_at", type: "datetime", required: true },
+      { key: "updated_at", type: "datetime", required: true }
+    ], [
+      { key: "unique_job_id", type: "unique", attributes: ["job_id"] },
+      { key: "ledger_user", type: "key", attributes: ["user_id"] },
+      { key: "ledger_month", type: "key", attributes: ["month_key"] }
+    ]);
+    usageLedgerReady = true;
+    await ensureUsageTable(MONTHLY_BUDGET_TABLE_ID, "ICHA Monthly AI Budget", [
+      { key: "month_key", type: "string", size: 7, required: true },
+      { key: "budget_ngn", type: "integer", required: true },
+      { key: "reserved_ngn", type: "integer", required: true, default: 0 },
+      { key: "created_at", type: "datetime", required: true },
+      { key: "updated_at", type: "datetime", required: true }
+    ], [{ key: "unique_month_key", type: "unique", attributes: ["month_key"] }]);
+    monthlyBudgetReady = true;
+    await ensureUsageTable(FREE_VIDEO_CLAIMS_TABLE_ID, "ICHA Lifetime Free Video Claims", [
+      { key: "user_id", type: "string", size: 36, required: true },
+      { key: "device_hash", type: "string", size: 64, required: true },
+      { key: "job_id", type: "string", size: 64, required: true },
+      { key: "claimed_at", type: "datetime", required: true }
+    ], [
+      { key: "unique_free_user", type: "unique", attributes: ["user_id"] },
+      { key: "unique_free_device", type: "unique", attributes: ["device_hash"] }
+    ]);
+    freeVideoClaimsReady = true;
+    return true;
+  })().catch((error) => {
+    console.error("ICHA usage-ledger setup failed: " + String(error.message || "unknown").slice(0, 220));
+    return false;
+  }).finally(() => { usageTablesProvisioning = null; });
+  return usageTablesProvisioning;
+}
+async function usageGetRow(tableId, rowId) {
+  const response = await fetch(usageTableUrl(tableId) + "/rows/" + encodeURIComponent(rowId), {
+    headers: usageHeaders(), signal: AbortSignal.timeout(10000)
+  });
+  if (response.status === 404) return null;
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("Usage ledger read failed with HTTP " + response.status);
+  return body;
+}
+async function usagePatchRow(tableId, rowId, data) {
+  const response = await fetch(usageTableUrl(tableId) + "/rows/" + encodeURIComponent(rowId), {
+    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000),
+    body: JSON.stringify({ data })
+  });
+  if (!response.ok) throw new Error("Usage ledger update failed with HTTP " + response.status);
+  return response.json().catch(() => ({}));
+}
+async function ensureMonthlyBudgetRow(monthKey) {
+  const rowId = "m_" + monthKey.replace("-", "");
+  const existing = await usageGetRow(MONTHLY_BUDGET_TABLE_ID, rowId);
+  if (existing) return rowId;
+  const now = new Date().toISOString();
+  const response = await fetch(usageTableUrl(MONTHLY_BUDGET_TABLE_ID) + "/rows", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000),
+    body: JSON.stringify({ rowId, data: { month_key: monthKey, budget_ngn: MONTHLY_AI_BUDGET_NGN, reserved_ngn: 0, created_at: now, updated_at: now }, permissions: [] })
+  });
+  if (response.ok || response.status === 409) return rowId;
+  throw new Error("Monthly budget row could not be created (HTTP " + response.status + ").");
+}
+async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey }) {
+  const budgetRowId = await ensureMonthlyBudgetRow(monthKey);
+  const claimRowId = "u_" + crypto.createHash("sha256").update(userId).digest("hex").slice(0, 32);
+  const now = new Date().toISOString();
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000),
+    body: JSON.stringify({ ttl: 120 })
+  });
+  const tx = await txResponse.json().catch(() => ({}));
+  if (!txResponse.ok || !tx.$id) throw new Error("Could not begin atomic budget reservation.");
+  const operations = [
+    { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId,
+      data: { user_id: userId, device_hash: deviceHash, job_id: jobId, claimed_at: now } },
+    { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId,
+      data: { job_id: jobId, user_id: userId, provider: "replicate", model: VIDEO_MODEL, prompt, duration_seconds: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, month_key: monthKey, reserved_ngn: VIDEO_RESERVE_NGN, status: "reserved", created_at: now, updated_at: now } },
+    { action: "increment", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: MONTHLY_BUDGET_TABLE_ID, rowId: budgetRowId,
+      data: { column: "reserved_ngn", value: VIDEO_RESERVE_NGN, min: 0, max: MONTHLY_AI_BUDGET_NGN } }
+  ];
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ operations })
+  });
+  const stagedBody = await staged.json().catch(() => ({}));
+  if (!staged.ok) {
+    await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
+      method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }), signal: AbortSignal.timeout(10000)
+    }).catch(() => {});
+    const message = String(stagedBody.message || "").toLowerCase();
+    if (staged.status === 409 || message.includes("unique") || message.includes("duplicate")) {
+      const error = new Error("The lifetime free video has already been claimed for this account or browser.");
+      error.statusCode = 409; throw error;
+    }
+    throw new Error("Could not reserve monthly AI budget (HTTP " + staged.status + ").");
+  }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
+    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ commit: true })
+  });
+  const committedBody = await committed.json().catch(() => ({}));
+  if (!committed.ok || committedBody.status === "failed") {
+    const message = String(committedBody.message || "").toLowerCase();
+    if (committed.status === 409 || message.includes("unique") || message.includes("duplicate")) {
+      const error = new Error("The lifetime free video has already been claimed for this account or browser.");
+      error.statusCode = 409; throw error;
+    }
+    if (message.includes("max") || message.includes("limit") || message.includes("greater")) {
+      const error = new Error("The shared ₦3,000 AI budget for this month has been fully reserved.");
+      error.statusCode = 429; throw error;
+    }
+    throw new Error("Atomic usage reservation did not commit (HTTP " + committed.status + ").");
+  }
+  return { claimRowId, budgetRowId };
+}
+async function releaseRejectedVideoReservation({ claimRowId, budgetRowId, jobId }) {
+  // Only used when Replicate explicitly rejects a request with a client error.
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 })
+  });
+  const tx = await txResponse.json().catch(() => ({}));
+  if (!txResponse.ok || !tx.$id) return false;
+  const operations = [
+    { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId },
+    { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId },
+    { action: "decrement", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: MONTHLY_BUDGET_TABLE_ID, rowId: budgetRowId,
+      data: { column: "reserved_ngn", value: VIDEO_RESERVE_NGN, min: 0 } }
+  ];
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
+    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ operations })
+  });
+  if (!staged.ok) {
+    await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {});
+    return false;
+  }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
+    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true })
+  });
+  return committed.ok;
+}
+function currentMonthKey() {
+  const now = new Date();
+  return now.getUTCFullYear() + "-" + String(now.getUTCMonth() + 1).padStart(2, "0");
+}
+app.get("/api/video/usage", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in to view your free video." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Usage protection is being prepared. Please try again shortly." });
+    const monthKey = currentMonthKey();
+    const budgetRowId = "m_" + monthKey.replace("-", "");
+    const [budget, claim] = await Promise.all([
+      usageGetRow(MONTHLY_BUDGET_TABLE_ID, budgetRowId),
+      usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32))
+    ]);
+    const reserved = Number(budget?.reserved_ngn || 0);
+    return res.json({
+      freeVideoAvailable: !claim,
+      freeVideoLimitPerCustomer: 1,
+      freeVideoPolicy: "lifetime",
+      monthlyBudgetNgn: MONTHLY_AI_BUDGET_NGN,
+      reservedThisMonthNgn: reserved,
+      remainingBudgetNgn: Math.max(0, MONTHLY_AI_BUDGET_NGN - reserved),
+      videoDurationSeconds: VIDEO_SECONDS,
+      videoResolution: VIDEO_RESOLUTION
+    });
+  } catch (_) { return res.status(503).json({ error: "Could not read the usage ledger." }); }
+});
+app.post("/api/video/generate", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in before creating your free video." });
+    const prompt = String(req.body?.prompt || "").trim();
+    if (prompt.length < 10 || prompt.length > 1000) return res.status(400).json({ error: "Describe your video in 10 to 1,000 characters." });
+    if (!process.env.REPLICATE_API_TOKEN) return res.status(503).json({ error: "Video generation provider is not configured." });
+    if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "The durable usage ledger is not ready. No generation was started." });
+    const userId = current.account.$id;
+    const deviceHash = crypto.createHash("sha256").update(req.ichaDeviceToken).digest("hex");
+    const jobId = "j_" + crypto.randomBytes(16).toString("hex");
+    const monthKey = currentMonthKey();
+    const reservation = await stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey });
+    let providerResponse;
+    try {
+      providerResponse = await fetch("https://api.replicate.com/v1/models/minimax/h3-lite/predictions", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + process.env.REPLICATE_API_TOKEN,
+          "Content-Type": "application/json",
+          "Cancel-After": "180s"
+        },
+        body: JSON.stringify({ input: { prompt, duration: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, ratio: "16:9" } }),
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (_) {
+      await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, { status: "provider_uncertain", error_message: "Provider response timed out; reservation retained for safety.", updated_at: new Date().toISOString() }).catch(() => {});
+      return res.status(202).json({ jobId, status: "provider_uncertain", message: "The provider response is taking longer than expected. Your budget reservation is retained safely; check My Projects shortly." });
+    }
+    const prediction = await providerResponse.json().catch(() => ({}));
+    if (!providerResponse.ok) {
+      // Release only for an explicit 4xx rejection; retain budget on 5xx because
+      // the provider may have accepted the request before returning an error.
+      if (providerResponse.status >= 400 && providerResponse.status < 500) {
+        await releaseRejectedVideoReservation({ ...reservation, jobId }).catch(() => false);
+      } else {
+        await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, { status: "provider_uncertain", error_message: "Provider returned a server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
+      }
+      return res.status(providerResponse.status >= 500 ? 202 : 502).json({
+        error: providerResponse.status >= 500 ? "The video provider is temporarily unavailable. Any uncertain reservation is held safely." : "The video provider rejected this request. You can try again.",
+        status: providerResponse.status >= 500 ? "provider_uncertain" : "rejected"
+      });
+    }
+    const predictionUrl = prediction.urls?.get || "";
+    await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, {
+      status: String(prediction.status || "starting").slice(0, 24),
+      prediction_id: String(prediction.id || "").slice(0, 64),
+      prediction_url: String(predictionUrl).slice(0, 512),
+      updated_at: new Date().toISOString()
+    });
+    return res.status(202).json({ jobId, status: prediction.status || "starting", message: "Your free video is processing. You can check its progress in My Projects." });
+  } catch (error) {
+    const status = Number(error.statusCode) || 503;
+    return res.status(status).json({ error: error.message || "Could not start video generation safely." });
+  }
+});
+app.get("/api/video/jobs/:jobId", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    const jobId = String(req.params.jobId || "");
+    if (!/^j_[a-f0-9]{32}$/.test(jobId)) return res.status(400).json({ error: "Invalid job ID." });
+    const job = await usageGetRow(USAGE_LEDGER_TABLE_ID, jobId);
+    if (!job || job.user_id !== current.account.$id) return res.status(404).json({ error: "Project not found." });
+    if (!job.prediction_url) return res.json({ jobId, status: job.status, message: job.error_message || "Waiting for provider confirmation." });
+    const response = await fetch(job.prediction_url, {
+      headers: { Authorization: "Bearer " + process.env.REPLICATE_API_TOKEN },
+      signal: AbortSignal.timeout(12000)
+    });
+    const prediction = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(502).json({ error: "Could not check video progress right now." });
+    const status = String(prediction.status || job.status).slice(0, 24);
+    const outputValue = prediction.output;
+    const outputUrl = typeof outputValue === "string" ? outputValue
+      : Array.isArray(outputValue) ? outputValue.find((item) => typeof item === "string") || "" : "";
+    const update = { status, updated_at: new Date().toISOString() };
+    if (status === "succeeded" && /^https:\/\//i.test(outputUrl)) update.output_url = outputUrl.slice(0, 2048);
+    if (status === "failed" || status === "canceled") update.error_message = String(prediction.error || "The provider could not complete this video. The conservative budget reservation remains in place.").slice(0, 256);
+    await usagePatchRow(USAGE_LEDGER_TABLE_ID, jobId, update);
+    return res.json({ jobId, status, outputUrl: update.output_url || job.output_url || "", error: update.error_message || job.error_message || "" });
+  } catch (_) { return res.status(503).json({ error: "Could not check this project right now." }); }
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", app: "ICHA AI Studio" });
 });
@@ -424,14 +736,18 @@ app.get("/api/status", (_req, res) => {
   res.json({
     videoProviderConfigured: Boolean(process.env.REPLICATE_API_TOKEN),
     voiceProviderConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
-    generationEnabled: false,
+    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
     freeVideosPerCustomer: FREE_VIDEO_LIMIT_PER_CUSTOMER,
     freeVideoPolicy: FREE_VIDEO_POLICY,
-    freeVideosActive: false,
+    freeVideosActive: Boolean(usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
     monthlyAiBudgetNgn: MONTHLY_AI_BUDGET_NGN,
-    monthlyAiBudgetEnforced: false,
-    usageLedgerReady: false,
-    note: "Planned launch offer: one lifetime free video per customer. Generation remains disabled until a specific video model and duration are selected and durable usage metering, atomic budget reservations, provider cost controls and failure handling are implemented and tested."
+    monthlyAiBudgetEnforced: Boolean(monthlyBudgetReady && usageLedgerReady),
+    usageLedgerReady: Boolean(usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
+    videoModel: VIDEO_MODEL,
+    videoDurationSeconds: VIDEO_SECONDS,
+    videoResolution: VIDEO_RESOLUTION,
+    perVideoBudgetReservationNgn: VIDEO_RESERVE_NGN,
+    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each lifetime free video reserves NGN 600 atomically against the NGN 3000 UTC-month budget."
   });
 });
 
@@ -556,6 +872,7 @@ app.get("*", (_req, res) => {
 ensureCustomerProfileTable();
 ensureWalletTable();
 ensureTrialDeviceTable().then((ready) => { trialDeviceTableReady = ready; if (ready) console.log("ICHA trial device checks ready."); });
+ensureUsageLedgerTables().then((ready) => { if (ready) console.log("ICHA durable usage ledger and monthly budget ready."); });
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("ICHA AI Studio listening on port " + PORT);
