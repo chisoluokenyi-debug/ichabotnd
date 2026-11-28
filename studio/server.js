@@ -195,6 +195,8 @@ async function ensureTrialDeviceTable() {
 }
 let trialDeviceTableReady = false;
 async function recordTrialDevice(userId, deviceToken) {
+  // Retry table provisioning on demand if startup provisioning was temporarily unavailable.
+  if (!trialDeviceTableReady) trialDeviceTableReady = await ensureTrialDeviceTable();
   if (!trialDeviceTableReady) throw new Error("Trial device checks are not ready.");
   const hash = crypto.createHash("sha256").update(deviceToken).digest("hex");
   const db = encodeURIComponent(process.env.APPWRITE_DATABASE_ID);
