@@ -425,7 +425,7 @@ const VIDEO_SECONDS = 6;
 const VIDEO_RESOLUTION = "480P";
 // Reserve at the undiscounted model list price, using a deliberately high
 // FX assumption and 60% headroom. This is a conservative per-job ceiling.
-const VIDEO_RESERVE_NGN = 600;
+const VIDEO_RESERVE_NGN = 750; // 6s x $0.025/s list price, FX stress assumption ₦2,500/USD, then 2x headroom.
 let usageLedgerReady = false;
 let monthlyBudgetReady = false;
 let freeVideoClaimsReady = false;
