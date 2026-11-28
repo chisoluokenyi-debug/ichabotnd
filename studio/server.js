@@ -9,7 +9,7 @@ const PORT = process.env.PORT || 3000;
 // Launch offer and conservative application-side spend ceiling.
 const FREE_VIDEO_LIMIT_PER_CUSTOMER = 1;
 const FREE_VIDEO_POLICY = "lifetime";
-const MONTHLY_AI_BUDGET_NGN = 3000;
+const MONTHLY_MAINTENANCE_FEE_NGN = 3000;
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 // First-party random device token: no canvas, browser fingerprint, or phone number.
@@ -541,102 +541,51 @@ async function usageFindClaimByDevice(deviceHash) {
 }
 async function stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey }) {
   const claimRowId = "u_" + crypto.createHash("sha256").update(userId).digest("hex").slice(0, 32);
-  const existingClaim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId);
-  if (existingClaim) {
-    const error = new Error("Your one lifetime free video has already been used.");
-    error.statusCode = 409; throw error;
+  if (await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId)) {
+    const error = new Error("Your one lifetime free video has already been used."); error.statusCode = 409; throw error;
   }
   const now = new Date().toISOString();
-  const existingMonthSlots = await Promise.all(Array.from({ length: 4 }, (_, slot) => usageGetRow(MONTHLY_BUDGET_TABLE_ID, "b_" + monthKey.replace("-", "") + "_" + slot)));
-  const alreadyReservedNgn = existingMonthSlots.filter(Boolean).reduce((sum, slot) => sum + Number(slot.reserved_ngn || 0), 0);
-  if (alreadyReservedNgn + VIDEO_RESERVE_NGN > MONTHLY_AI_BUDGET_NGN) {
-    const error = new Error("The shared ₦3,000 AI budget for this month is already reserved. Please try again next month.");
-    error.statusCode = 429; throw error;
-  }
-  for (let slotNumber = 0; slotNumber < Math.floor(MONTHLY_AI_BUDGET_NGN / VIDEO_RESERVE_NGN); slotNumber++) {
-    const budgetSlotRowId = "b_" + monthKey.replace("-", "") + "_" + slotNumber;
-    const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
-      method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000),
-      body: JSON.stringify({ ttl: 120 })
-    });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 120 }) });
     const tx = await txResponse.json().catch(() => ({}));
-    if (!txResponse.ok || !tx.$id) throw new Error("Could not begin atomic budget reservation.");
+    if (!txResponse.ok || !tx.$id) throw new Error("Could not begin atomic free-video claim.");
     const operations = [
-      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId,
-        data: { user_id: userId, device_hash: deviceHash, job_id: jobId, claimed_at: now } },
-      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId,
-        data: { job_id: jobId, user_id: userId, provider: "replicate", model: VIDEO_MODEL, prompt, duration_seconds: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, month_key: monthKey, reserved_ngn: VIDEO_RESERVE_NGN, status: "reserved", created_at: now, updated_at: now } },
-      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: MONTHLY_BUDGET_TABLE_ID, rowId: budgetSlotRowId,
-        data: { month_key: monthKey, slot_number: slotNumber, job_id: jobId, reserved_ngn: VIDEO_RESERVE_NGN, created_at: now } }
+      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId, data: { user_id: userId, device_hash: deviceHash, job_id: jobId, claimed_at: now } },
+      { action: "create", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId, data: { job_id: jobId, user_id: userId, provider: "replicate", model: VIDEO_MODEL, prompt, duration_seconds: VIDEO_SECONDS, resolution: VIDEO_RESOLUTION, month_key: monthKey, reserved_ngn: 0, status: "reserved", created_at: now, updated_at: now } }
     ];
-    const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
-      method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(15000),
-      body: JSON.stringify({ operations })
-    });
+    const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(15000), body: JSON.stringify({ operations }) });
     const stagedBody = await staged.json().catch(() => ({}));
     if (!staged.ok) {
-      await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
-        method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }), signal: AbortSignal.timeout(10000)
-      }).catch(() => {});
-      const message = String(stagedBody.message || "").toLowerCase();
-      if (staged.status === 409 || message.includes("unique") || message.includes("duplicate")) {
-        const [claim, deviceClaim] = await Promise.all([
-          usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId),
-          usageFindClaimByDevice(deviceHash)
-        ]);
-        if (claim || deviceClaim) {
-          const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account. Sign in to the original account to continue.");
-          error.statusCode = 409; throw error;
-        }
+      await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }), signal: AbortSignal.timeout(10000) }).catch(() => {});
+      const msg = String(stagedBody.message || "").toLowerCase();
+      if (staged.status === 409 || msg.includes("unique") || msg.includes("duplicate")) {
+        const [claim, deviceClaim] = await Promise.all([usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId), usageFindClaimByDevice(deviceHash)]);
+        if (claim || deviceClaim) { const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account."); error.statusCode = 409; throw error; }
         continue;
       }
-      throw new Error("Could not stage atomic budget reservation (HTTP " + staged.status + ").");
+      throw new Error("Could not save lifetime free-video claim (HTTP " + staged.status + ").");
     }
-    const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
-      method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(15000),
-      body: JSON.stringify({ commit: true })
-    });
+    const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(15000), body: JSON.stringify({ commit: true }) });
     const committedBody = await committed.json().catch(() => ({}));
-    if (!committed.ok || committedBody.status === "failed") {
-      const message = String(committedBody.message || "").toLowerCase();
-      const [claim, deviceClaim] = await Promise.all([
-        usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId).catch(() => null),
-        usageFindClaimByDevice(deviceHash).catch(() => null)
-      ]);
-      if (claim || deviceClaim) {
-        const error = new Error(claim ? "Your one lifetime free video has already been used." : "This browser has already claimed a free video on another account. Sign in to the original account to continue.");
-        error.statusCode = 409; throw error;
-      }
-      if (committed.status === 409 || message.includes("unique") || message.includes("duplicate") || message.includes("conflict")) continue;
-      throw new Error("Atomic usage reservation did not commit (HTTP " + committed.status + ").");
-    }
-    return { claimRowId, budgetSlotRowId };
+    if (committed.ok && committedBody.status !== "failed") return { claimRowId };
+    const [claim, deviceClaim] = await Promise.all([usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId).catch(() => null), usageFindClaimByDevice(deviceHash).catch(() => null)]);
+    if (claim || deviceClaim) { const error = new Error("Your lifetime free-video offer has already been claimed."); error.statusCode = 409; throw error; }
+    if (committed.status === 409) continue;
+    throw new Error("Lifetime free-video claim did not commit (HTTP " + committed.status + ").");
   }
-  const error = new Error("The shared ₦3,000 AI budget for this month has been fully reserved. Please try again next month.");
-  error.statusCode = 429; throw error;
+  const error = new Error("Your lifetime free-video offer has already been claimed."); error.statusCode = 409; throw error;
 }
-async function releaseRejectedVideoReservation({ claimRowId, budgetSlotRowId, jobId }) {
-  // Release only when Replicate explicitly rejects the request before accepting a prediction.
-  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", {
-    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 })
-  });
+async function releaseRejectedVideoReservation({ claimRowId, jobId }) {
+  const txResponse = await fetch(appwriteBase() + "/tablesdb/transactions", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ ttl: 60 }) });
   const tx = await txResponse.json().catch(() => ({}));
   if (!txResponse.ok || !tx.$id) return false;
   const operations = [
     { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: FREE_VIDEO_CLAIMS_TABLE_ID, rowId: claimRowId },
-    { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId },
-    { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: MONTHLY_BUDGET_TABLE_ID, rowId: budgetSlotRowId }
+    { action: "delete", databaseId: process.env.APPWRITE_DATABASE_ID, tableId: USAGE_LEDGER_TABLE_ID, rowId: jobId }
   ];
-  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", {
-    method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ operations })
-  });
-  if (!staged.ok) {
-    await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {});
-    return false;
-  }
-  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), {
-    method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true })
-  });
+  const staged = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id) + "/operations", { method: "POST", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ operations }) });
+  if (!staged.ok) { await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ rollback: true }) }).catch(() => {}); return false; }
+  const committed = await fetch(appwriteBase() + "/tablesdb/transactions/" + encodeURIComponent(tx.$id), { method: "PATCH", headers: usageHeaders(), signal: AbortSignal.timeout(10000), body: JSON.stringify({ commit: true }) });
   return committed.ok;
 }
 function currentMonthKey() {
@@ -648,23 +597,9 @@ app.get("/api/video/usage", async (req, res) => {
     const current = await requireAccount(req);
     if (!current) return res.status(401).json({ error: "Please sign in to view your free video." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Usage protection is being prepared. Please try again shortly." });
-    const monthKey = currentMonthKey();
     const claimRowId = "u_" + crypto.createHash("sha256").update(current.account.$id).digest("hex").slice(0, 32);
-    const [slots, claim] = await Promise.all([
-      Promise.all(Array.from({ length: 4 }, (_, slot) => usageGetRow(MONTHLY_BUDGET_TABLE_ID, "b_" + monthKey.replace("-", "") + "_" + slot))),
-      usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId)
-    ]);
-    const reserved = slots.filter(Boolean).reduce((sum, slot) => sum + Number(slot.reserved_ngn || 0), 0);
-    return res.json({
-      freeVideoAvailable: !claim,
-      freeVideoLimitPerCustomer: 1,
-      freeVideoPolicy: "lifetime",
-      monthlyBudgetNgn: MONTHLY_AI_BUDGET_NGN,
-      reservedThisMonthNgn: reserved,
-      remainingBudgetNgn: Math.max(0, MONTHLY_AI_BUDGET_NGN - reserved),
-      videoDurationSeconds: VIDEO_SECONDS,
-      videoResolution: VIDEO_RESOLUTION
-    });
+    const claim = await usageGetRow(FREE_VIDEO_CLAIMS_TABLE_ID, claimRowId);
+    return res.json({ freeVideoAvailable: !claim, freeVideoLimitPerCustomer: 1, freeVideoPolicy: "lifetime", maintenanceSubscriptionNgn: MONTHLY_MAINTENANCE_FEE_NGN, maintenanceSubscriptionPeriod: "monthly", videoDurationSeconds: VIDEO_SECONDS, videoResolution: VIDEO_RESOLUTION });
   } catch (_) { return res.status(503).json({ error: "Could not read the usage ledger." }); }
 });
 app.post("/api/video/generate", async (req, res) => {
@@ -789,18 +724,17 @@ app.get("/api/status", (_req, res) => {
   res.json({
     videoProviderConfigured: Boolean(process.env.REPLICATE_API_TOKEN),
     voiceProviderConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
-    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
+    generationEnabled: Boolean(process.env.REPLICATE_API_TOKEN && usageLedgerReady && freeVideoClaimsReady),
     freeVideosPerCustomer: FREE_VIDEO_LIMIT_PER_CUSTOMER,
     freeVideoPolicy: FREE_VIDEO_POLICY,
-    freeVideosActive: Boolean(usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
-    monthlyAiBudgetNgn: MONTHLY_AI_BUDGET_NGN,
-    monthlyAiBudgetEnforced: Boolean(monthlyBudgetReady && usageLedgerReady),
-    usageLedgerReady: Boolean(usageLedgerReady && monthlyBudgetReady && freeVideoClaimsReady),
+    freeVideosActive: Boolean(usageLedgerReady && freeVideoClaimsReady),
+    monthlyMaintenanceFeeNgn: MONTHLY_MAINTENANCE_FEE_NGN,
+    monthlyAiBudgetEnforced: false,
+    usageLedgerReady: Boolean(usageLedgerReady && freeVideoClaimsReady),
     videoModel: VIDEO_MODEL,
     videoDurationSeconds: VIDEO_SECONDS,
     videoResolution: VIDEO_RESOLUTION,
-    perVideoBudgetReservationNgn: VIDEO_RESERVE_NGN,
-    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each image-to-video request reserves NGN 2500 atomically against the NGN 3000 UTC-month budget, allowing one conservative reservation per month."
+    note: "The one lifetime free-video claim is protected by the durable Appwrite usage ledger. NGN 3000 is a site-maintenance subscription, not an AI-generation cap."
   });
 });
 
