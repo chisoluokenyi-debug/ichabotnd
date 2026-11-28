@@ -11,6 +11,9 @@ const FREE_VIDEO_LIMIT_PER_CUSTOMER = 1;
 const FREE_VIDEO_POLICY = "lifetime";
 const MONTHLY_MAINTENANCE_FEE_NGN = 3000;
 const PAID_VIDEO_PRICE_NGN = 765;
+const AI_IMAGE_PRICE_NGN = 200;
+const VOICE_PER_1000_CHARS_PRICE_NGN = 150;
+const VOICE_CLONE_SETUP_PRICE_NGN = 1500;
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 // First-party random device token: no canvas, browser fingerprint, or phone number.
@@ -743,6 +746,9 @@ app.get("/api/status", (_req, res) => {
     videoModel: VIDEO_MODEL,
     videoDurationSeconds: VIDEO_SECONDS,
     videoResolution: VIDEO_RESOLUTION,
+    aiImagePriceNgn: AI_IMAGE_PRICE_NGN,
+    voicePricePer1000CharactersNgn: VOICE_PER_1000_CHARS_PRICE_NGN,
+    voiceCloneSetupPriceNgn: VOICE_CLONE_SETUP_PRICE_NGN,
     note: "The one lifetime free-video claim is protected by the durable Appwrite usage ledger. NGN 3000 is a site-maintenance subscription, not an AI-generation cap."
   });
 });
