@@ -29,7 +29,7 @@ A standalone Node.js web application hosted from the `studio/` folder. It is sep
 
 The following remain disabled or incomplete:
 - AI image, video, voice and voice-cloning generation.
-- Activation and enforcement of the planned two-lifetime-free-video offer. Device recognition is a risk signal, not proof of identity, and is not yet connected to a generation eligibility decision.
+- Activation and enforcement of the planned one-lifetime-free-video offer. Device recognition is a risk signal, not proof of identity, and is not yet connected to a generation eligibility decision.
 - Durable generation usage ledger, atomic monthly budget reservations and provider cost ceilings.
 - Customer generation jobs, project history and completed-output storage.
 - Live Paystack payments and collection of real customer funds.
