@@ -792,7 +792,7 @@ app.get("/api/status", (_req, res) => {
     videoDurationSeconds: VIDEO_SECONDS,
     videoResolution: VIDEO_RESOLUTION,
     perVideoBudgetReservationNgn: VIDEO_RESERVE_NGN,
-    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each lifetime free video reserves NGN 600 atomically against the NGN 3000 UTC-month budget."
+    note: "Video generation is enabled only when Replicate and all durable Appwrite usage tables are ready. Each lifetime free video reserves NGN 750 atomically against the NGN 3000 UTC-month budget, allowing at most four reservations per UTC month."
   });
 });
 
