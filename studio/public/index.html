@@ -202,6 +202,12 @@ header.wrap{visibility:visible}
  body.is-authenticated header.wrap #site-nav{display:none}
  body.is-authenticated header.wrap #site-nav.mobile-open{display:flex!important}
 }
+
+.dashboard-card-action{display:block;width:100%;text-align:left;color:inherit;font:inherit;cursor:pointer;transition:border-color .15s ease,transform .15s ease}
+.dashboard-card-action:hover,.dashboard-card-action:focus-visible{border-color:#54e3d088;outline:none;transform:translateY(-1px)}
+.dashboard-action-label{display:inline-block;margin-top:10px;color:#72e8d7;font-size:13px;font-weight:750}
+body.is-authenticated #site-menu-toggle{display:block!important}
+@media(max-width:700px){body.is-authenticated header.wrap #site-nav{display:none!important}}
 </style>
 
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://studio.tanphat.shop/#organization","name":"ICHA GLOBAL LIMITED","url":"https://studio.tanphat.shop/"},{"@type":"WebSite","@id":"https://studio.tanphat.shop/#website","url":"https://studio.tanphat.shop/","name":"ICHA AI Studio","publisher":{"@id":"https://studio.tanphat.shop/#organization"},"inLanguage":"en"}]}</script>
@@ -256,10 +262,11 @@ header.wrap{visibility:visible}
           <h3>Welcome to your dashboard</h3>
           <p>Manage your ICHA AI Studio account from this menu.</p>
           <div class="dashboard-cards">
-            <div class="dashboard-card"><strong>AI video</strong><small>Create videos from your ideas.</small><span class="dashboard-coming">Open Video menu</span></div>
-            <div class="dashboard-card"><strong>Voice studio</strong><small>Voice tools with speaker permission.</small><span class="dashboard-coming">Coming soon</span></div>
-            <div class="dashboard-card"><strong>My projects</strong><small>Your video requests and results are saved here.</small><span class="dashboard-coming">View history</span></div>
-            <div class="dashboard-card"><strong>Wallet</strong><small>Check your balance and manage deposits.</small><span class="dashboard-coming">Open Wallet menu</span></div>
+            <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="video"><strong>AI video</strong><small>Create videos from your ideas.</small><span class="dashboard-action-label">Open AI Video →</span></button>
+            <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="voice"><strong>Voice studio</strong><small>Create voiceovers and manage permitted voice tools.</small><span class="dashboard-action-label">Open Voice Studio →</span></button>
+            <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="projects"><strong>My projects</strong><small>View your saved video requests and results.</small><span class="dashboard-action-label">View history →</span></button>
+            <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="wallet"><strong>Wallet</strong><small>Check your balance and manage deposits.</small><span class="dashboard-action-label">Open Wallet →</span></button>
+            <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="image"><strong>AI Image Studio</strong><small>Create images from text prompts.</small><span class="dashboard-action-label">Open Image Studio →</span></button>
           </div>
         </section>
         <section class="dashboard-panel" data-dashboard-panel="image" hidden>
@@ -354,6 +361,16 @@ document.getElementById("year").textContent = new Date().getFullYear();
 const siteMenuToggle=document.getElementById("site-menu-toggle");
 const siteNav=document.getElementById("site-nav");
 siteMenuToggle.addEventListener("click",()=>{
+ if(document.body.classList.contains("is-authenticated")){
+  const menu=document.getElementById("dashboard-menu");
+  const toggle=document.getElementById("dashboard-menu-toggle");
+  const open=!menu.classList.contains("menu-open");
+  menu.classList.toggle("menu-open",open);
+  toggle.setAttribute("aria-expanded",String(open));
+  siteMenuToggle.setAttribute("aria-expanded",String(open));
+  document.getElementById("account").scrollIntoView({behavior:"smooth",block:"start"});
+  return;
+ }
  const open=siteNav.classList.toggle("mobile-open");
  siteMenuToggle.setAttribute("aria-expanded",String(open));
 });
@@ -434,6 +451,10 @@ authForm.addEventListener("submit",async event=>{
 async function performLogout(){try{await authRequest("/api/auth/logout",{});authForm.reset();authNotice("You have signed out.");await refreshAccount()}catch(error){authNotice(error.message,true)}}
 document.getElementById("dashboard-logout").addEventListener("click",performLogout);
 document.getElementById("dashboard-menu-toggle").addEventListener("click",()=>{const menu=document.getElementById("dashboard-menu");const open=menu.classList.toggle("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded",String(open));});
+document.querySelectorAll("[data-dashboard-open]").forEach(card=>card.addEventListener("click",()=>{
+ const target=document.querySelector('[data-dashboard-tab="'+card.dataset.dashboardOpen+'"]');
+ if(target)target.click();
+}));
 document.querySelectorAll("[data-dashboard-tab]").forEach(button=>button.addEventListener("click",()=>{
  const tab=button.dataset.dashboardTab;
  document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");
