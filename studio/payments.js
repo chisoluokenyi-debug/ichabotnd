@@ -190,7 +190,7 @@ async function creditVerifiedPayment(reference, expectedUserId) {
   }
 }
 
-function registerPaymentRoutes(app, requireAccount, appwriteBase) {
+function registerPaymentRoutes(app, requireAccount, appwriteBase, ensureCustomerProfile) {
   appwriteBaseFn = appwriteBase;
   app.get("/api/payments/status", (_req, res) => {
     res.json({
@@ -209,6 +209,9 @@ function registerPaymentRoutes(app, requireAccount, appwriteBase) {
     const current = await requireAccount(req).catch(() => null);
     if (!current) return res.status(401).json({ error: "Please sign in." });
     try {
+      // Registration/login profile creation is intentionally non-blocking.
+      // Repair it on demand so the wallet works on the very first visit.
+      await ensureCustomerProfile(current.account);
       const profile = await getWalletProfile(current.account.$id);
       return res.json({ balanceNgn: Number(profile.credits || 0) });
     } catch (_) {
@@ -228,6 +231,8 @@ function registerPaymentRoutes(app, requireAccount, appwriteBase) {
     const reference = "ICHA_" + Date.now().toString(36) + "_" + crypto.randomBytes(8).toString("hex");
     const db = encodeURIComponent(process.env.APPWRITE_DATABASE_ID);
     try {
+      // Ensure the server-managed balance row exists before allowing deposits.
+      await ensureCustomerProfile(current.account);
       await aw("/tablesdb/" + db + "/tables/" + PAYMENTS_TABLE_ID + "/rows", {
         method: "POST",
         body: JSON.stringify({
