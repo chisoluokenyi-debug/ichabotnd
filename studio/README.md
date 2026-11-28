@@ -101,3 +101,11 @@ Before enabling any paid or public generation:
 - NGN 3,000 is the monthly site-maintenance subscription, not an AI-generation cap.
 - The one lifetime free image-to-video claim remains durable and atomic.
 - Paid video wallet debits and recurring maintenance subscription collection are not yet enabled. They require a business-approved per-video price, subscription ledger and renewal scheduler, and live Paystack configuration/testing.
+
+
+## Paid image-to-video billing
+- One lifetime free video per customer account.
+- Each additional accepted image-to-video generation costs NGN 765, deducted from the customer wallet.
+- There is no monthly generation-count limit; available wallet balance determines how many paid videos can be started.
+- Explicit provider rejections refund paid generations. Uncertain provider responses retain the debit pending confirmation.
+- The NGN 3,000 monthly site-maintenance subscription is separate from video generation.
