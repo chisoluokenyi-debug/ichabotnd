@@ -956,8 +956,7 @@ app.post("/api/video/lipsync", async (req, res) => {
   try {
     const current = await requireAccount(req);
     if (!current) return res.status(401).json({ error: "Please sign in before making a video speak." });
-    if (!process.env.SYNC_API_KEY) return res.status(503).json({ error: "Lip-sync is not enabled yet. The administrator must add SYNC_API_KEY in Render." });
-    if (!process.env.ELEVENLABS_API_KEY) return res.status(503).json({ error: "Voice generation is not configured. No charge has been made." });
+    if (!process.env.SYNC_API_KEY) return res.status(503).json({ error: "Lip-sync is not enabled. The studio administrator must connect a Sync API key in Render." });
     const videoJobId = String(req.body?.videoJobId || "");
     const text = String(req.body?.text || "").trim();
     const language = String(req.body?.language || "auto").toLowerCase();
@@ -971,88 +970,55 @@ app.post("/api/video/lipsync", async (req, res) => {
       return res.status(404).json({ error: "That completed video was not found in your account. Refresh My Projects and try again." });
     }
     const voiceId = gender === "male" ? (process.env.ELEVENLABS_MALE_VOICE_ID || "JBFqnCBsd6RMkjVDRZzb") : (process.env.ELEVENLABS_FEMALE_VOICE_ID || "EXAVITQu4vr4xnSDxMaL");
-    if (!voiceId) return res.status(503).json({ error: "The selected voice is not configured. No charge has been made." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready. No generation was started." });
     const chargeNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
     jobId = "lip_" + crypto.randomBytes(16).toString("hex");
     await reserveAiToolCharge({ userId: current.account.$id, jobId, tool: "lipsync", amountNgn: chargeNgn, characters: text.length });
 
-    let audioResponse;
-    try {
-      const speechBody = { text, model_id: "eleven_v4" };
-      if (language !== "auto") speechBody.language_code = language;
-      audioResponse = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(voiceId) + "?output_format=mp3_44100_128", {
-        method: "POST",
-        headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "Content-Type": "application/json", Accept: "audio/mpeg" },
-        body: JSON.stringify(speechBody),
-        signal: AbortSignal.timeout(90000)
-      });
-    } catch (_) {
-      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Speech provider timed out; wallet reservation retained for review.", updated_at: new Date().toISOString() }).catch(() => {});
-      return res.status(202).json({ jobId, status: "provider_uncertain", message: "Speech generation timed out. Your reservation is held safely; check My Projects before retrying." });
-    }
-    if (!audioResponse.ok) {
-      if (audioResponse.status >= 400 && audioResponse.status < 500) {
-        await refundAiToolCharge(jobId, "Speech provider rejected the request; wallet refunded.").catch(() => false);
-        return res.status(502).json({ error: "The voice provider rejected this speech request. Any wallet charge has been refunded." });
-      }
-      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Speech provider server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
-      return res.status(202).json({ jobId, status: "provider_uncertain", message: "The voice provider is temporarily unavailable. Your reservation is held safely." });
-    }
-    const audioBytes = Buffer.from(await audioResponse.arrayBuffer());
-    if (!audioBytes.length || audioBytes.length > 25 * 1024 * 1024) {
-      await refundAiToolCharge(jobId, "Speech output was empty or exceeded the safe size limit; wallet refunded.").catch(() => false);
-      return res.status(502).json({ error: "The generated speech file was not usable. Any wallet charge has been refunded." });
-    }
-
-    let sourceVideo;
-    try {
-      sourceVideo = await fetch(videoJob.output_url, { signal: AbortSignal.timeout(120000) });
-    } catch (_) {
-      await refundAiToolCharge(jobId, "Source video could not be downloaded; wallet refunded.").catch(() => false);
-      return res.status(502).json({ error: "Could not retrieve your source video. Any wallet charge has been refunded." });
-    }
-    if (!sourceVideo.ok) {
-      await refundAiToolCharge(jobId, "Source video could not be retrieved; wallet refunded.").catch(() => false);
-      return res.status(502).json({ error: "Your source video is no longer available. Any wallet charge has been refunded." });
-    }
-    const videoBytes = Buffer.from(await sourceVideo.arrayBuffer());
-    if (!videoBytes.length || videoBytes.length > 100 * 1024 * 1024) {
-      await refundAiToolCharge(jobId, "Source video exceeded the safe size limit; wallet refunded.").catch(() => false);
-      return res.status(413).json({ error: "The source video is too large for lip-sync processing. Any wallet charge has been refunded." });
-    }
-
-    const multipart = new FormData();
-    multipart.append("video", new Blob([videoBytes], { type: "video/mp4" }), "icha-source.mp4");
-    multipart.append("audio", new Blob([audioBytes], { type: "audio/mpeg" }), "icha-speech.mp3");
-    multipart.append("model", process.env.SYNC_LIPSYNC_MODEL || "lipsync-2");
+    // Sync's built-in ElevenLabs TTS creates the speech and lip-syncs it in one job.
+    // This avoids uploading temporary MP3/video files through the Render server.
+    const requestBody = {
+      model: process.env.SYNC_LIPSYNC_MODEL || "lipsync-2",
+      input: [
+        { type: "video", url: videoJob.output_url },
+        { type: "text", provider: {
+          name: "elevenlabs",
+          voiceId,
+          script: text,
+          stability: 0.5,
+          similarityBoost: 0.75
+        } }
+      ],
+      options: { sync_mode: "cut_off" }
+    };
     let syncResponse;
     try {
       syncResponse = await fetch("https://api.sync.so/v2/generate", {
         method: "POST",
-        headers: { "x-api-key": process.env.SYNC_API_KEY, "Idempotency-Key": jobId },
-        body: multipart,
-        signal: AbortSignal.timeout(120000)
+        headers: { "x-api-key": process.env.SYNC_API_KEY, "Content-Type": "application/json", "Idempotency-Key": jobId },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(90000)
       });
     } catch (_) {
-      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Lip-sync provider response timed out; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
+      await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Lip-sync provider response timed out; reservation retained for status review.", updated_at: new Date().toISOString() }).catch(() => {});
       return res.status(202).json({ jobId, status: "provider_uncertain", message: "Lip-sync is taking longer than expected. Your reservation is held safely; check My Projects before retrying." });
     }
     const syncJob = await syncResponse.json().catch(() => ({}));
     if (!syncResponse.ok || !syncJob.id) {
+      const providerMessage = String(syncJob.error || syncJob.message || syncJob.detail || "").replace(/[\r\n]+/g, " ").slice(0, 240);
       if (syncResponse.status >= 400 && syncResponse.status < 500) {
         await refundAiToolCharge(jobId, "Lip-sync provider rejected the request; wallet refunded.").catch(() => false);
-        return res.status(502).json({ error: "The lip-sync provider rejected this video. Any speech charge has been refunded." });
+        return res.status(502).json({ error: "Sync rejected the talking-video request (" + syncResponse.status + "). " + (providerMessage || "Check that the ElevenLabs integration is enabled in your Sync account and that the video meets the model requirements.") + " Any wallet charge has been refunded." });
       }
       await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Lip-sync provider returned an uncertain response; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
       return res.status(202).json({ jobId, status: "provider_uncertain", message: "The lip-sync provider has not confirmed the request yet. Your reservation is held safely." });
     }
     await usagePatchRow("icha_ai_tool_ledger", jobId, {
-      status: String(syncJob.status || "processing").toLowerCase().slice(0, 24),
+      status: String(syncJob.status || "PENDING").toLowerCase().slice(0, 24),
       provider_id: String(syncJob.id).slice(0, 96),
       updated_at: new Date().toISOString()
     });
-    return res.status(202).json({ jobId, status: syncJob.status || "PENDING", message: "Your talking video is processing. The speech charge is ₦" + chargeNgn + "; lip-sync provider usage is billed to the studio's Sync account." });
+    return res.status(202).json({ jobId, status: syncJob.status || "PENDING", message: "Your talking video is processing. Speech costs ₦" + chargeNgn + "; lip-sync provider usage is billed to the studio's Sync account." });
   } catch (error) {
     return res.status(Number(error.statusCode) || 503).json({ error: error.message || "Could not start lip-sync safely." });
   }
