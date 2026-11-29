@@ -886,6 +886,24 @@ app.post("/api/video/generate", async (req, res) => {
     // browser/device must use the paid route; it cannot claim another free video.
     const deviceCheck = await recordTrialDevice(userId, req.ichaDeviceToken);
     const allowFree = !deviceCheck.reusedByAnotherAccount;
+    // Do not let a second click start and charge another video while this
+    // account already has a request being processed or awaiting provider status.
+    const activeQuery = JSON.stringify({ method: "equal", attribute: "user_id", values: [userId] });
+    const activeUrl = usageTableUrl(USAGE_LEDGER_TABLE_ID) + "/rows?" +
+      new URLSearchParams({ "queries[]": activeQuery, limit: "25" }).toString();
+    const activeResponse = await fetch(activeUrl, { headers: usageHeaders(), signal: AbortSignal.timeout(12000) });
+    const activeBody = await activeResponse.json().catch(() => ({}));
+    if (!activeResponse.ok) throw new Error("Could not verify your existing video request. Please try again shortly.");
+    const activeStatuses = new Set(["reserved", "starting", "processing", "queued", "in_progress", "provider_uncertain"]);
+    const activeJob = (activeBody.rows || []).find((row) =>
+      activeStatuses.has(String(row.status || "").toLowerCase()) &&
+      Date.now() - new Date(row.updated_at || row.created_at || 0).getTime() < 20 * 60 * 1000
+    );
+    if (activeJob) return res.status(409).json({
+      error: "You already have a video request processing. Open My Projects and refresh its status before submitting another.",
+      jobId: activeJob.job_id,
+      existing: true
+    });
     const jobId = "j_" + crypto.randomBytes(16).toString("hex");
     const monthKey = currentMonthKey();
     const reservation = await stageAndCommitUsageReservation({ userId, deviceHash, jobId, prompt, monthKey, allowFree });
