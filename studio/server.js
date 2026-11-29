@@ -1010,6 +1010,24 @@ app.get("/api/admin/data", async (req, res) => {
     return res.json({ summary: { usersLoaded: profiles.length, depositsNgn: Math.round(paid.reduce((sum, row) => sum + Number(row.amount_kobo || 0), 0) / 100), walletBalancesNgn: profiles.reduce((sum, row) => sum + Number(row.credits || 0), 0), videoJobsLoaded: tables.icha_ai_usage_ledger.rows.length, aiToolJobsLoaded: tables.icha_ai_tool_ledger.rows.length }, tables, generatedAt: new Date().toISOString() });
   } catch (error) { return res.status(503).json({ error: error.message || "Admin dashboard data is temporarily unavailable." }); }
 });
+app.get("/api/admin/registrations", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    if (!isConfiguredAdmin(current.account)) return res.status(403).json({ error: "Administrator access is restricted." });
+    const query = JSON.stringify({ method: "orderDesc", attribute: "$createdAt" });
+    const url = appwriteBase() + "/users?" + new URLSearchParams({ "queries[]": query, limit: "30" }).toString();
+    const response = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(12000) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(502).json({ error: "Could not read recent registrations (HTTP " + response.status + ")." });
+    const registrations = (Array.isArray(body.users) ? body.users : []).map(user => ({
+      id: String(user.$id || ""), name: String(user.name || "New customer").slice(0, 128),
+      email: String(user.email || "").slice(0, 128), createdAt: user.$createdAt || null
+    }));
+    return res.json({ registrations, generatedAt: new Date().toISOString() });
+  } catch (_) { return res.status(503).json({ error: "Registration notifications are temporarily unavailable." }); }
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", app: "ICHA AI Studio" });
 });
