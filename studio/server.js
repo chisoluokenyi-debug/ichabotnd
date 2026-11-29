@@ -982,6 +982,34 @@ app.get("/api/video/jobs/:jobId", async (req, res) => {
   } catch (_) { return res.status(503).json({ error: "Could not check this project right now." }); }
 });
 
+function isConfiguredAdmin(account) {
+  const configured = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  return Boolean(configured && account && String(account.email || "").trim().toLowerCase() === configured);
+}
+async function adminReadRows(tableId, limit = 100) {
+  const response = await fetch(usageTableUrl(tableId) + "/rows?" + new URLSearchParams({ limit: String(limit) }).toString(), { headers: usageHeaders(), signal: AbortSignal.timeout(12000) });
+  if (response.status === 404) return [];
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("Could not read " + tableId + " (HTTP " + response.status + ").");
+  return Array.isArray(body.rows) ? body.rows : [];
+}
+app.get("/api/admin/me", async (req, res) => {
+  try { const current = await requireAccount(req); if (!current) return res.status(401).json({ admin: false }); return res.json({ admin: isConfiguredAdmin(current.account) }); }
+  catch (_) { return res.status(503).json({ admin: false }); }
+});
+app.get("/api/admin/data", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    if (!isConfiguredAdmin(current.account)) return res.status(403).json({ error: "Administrator access is restricted." });
+    const ids = ["icha_customer_profiles", "icha_wallet_transactions", "icha_ai_usage_ledger", "icha_ai_tool_ledger"];
+    const results = await Promise.all(ids.map(async id => { try { return [id, await adminReadRows(id, 100), ""]; } catch (e) { return [id, [], String(e.message || "Unavailable")]; } }));
+    const tables = Object.fromEntries(results.map(([id, rows, error]) => [id, { rows, error }]));
+    const profiles = tables.icha_customer_profiles.rows, payments = tables.icha_wallet_transactions.rows;
+    const paid = payments.filter(row => ["success", "successful", "paid"].includes(String(row.status || "").toLowerCase()));
+    return res.json({ summary: { usersLoaded: profiles.length, depositsNgn: Math.round(paid.reduce((sum, row) => sum + Number(row.amount_kobo || 0), 0) / 100), walletBalancesNgn: profiles.reduce((sum, row) => sum + Number(row.credits || 0), 0), videoJobsLoaded: tables.icha_ai_usage_ledger.rows.length, aiToolJobsLoaded: tables.icha_ai_tool_ledger.rows.length }, tables, generatedAt: new Date().toISOString() });
+  } catch (error) { return res.status(503).json({ error: error.message || "Admin dashboard data is temporarily unavailable." }); }
+});
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", app: "ICHA AI Studio" });
 });
