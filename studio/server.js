@@ -1010,6 +1010,111 @@ app.get("/api/admin/data", async (req, res) => {
     return res.json({ summary: { usersLoaded: profiles.length, depositsNgn: Math.round(paid.reduce((sum, row) => sum + Number(row.amount_kobo || 0), 0) / 100), walletBalancesNgn: profiles.reduce((sum, row) => sum + Number(row.credits || 0), 0), videoJobsLoaded: tables.icha_ai_usage_ledger.rows.length, aiToolJobsLoaded: tables.icha_ai_tool_ledger.rows.length }, tables, generatedAt: new Date().toISOString() });
   } catch (error) { return res.status(503).json({ error: error.message || "Admin dashboard data is temporarily unavailable." }); }
 });
+
+const PUSH_TABLE_ID = "icha_push_subscriptions";
+let pushTableReady = false;
+async function ensurePushSubscriptionsTable() {
+  try {
+    pushTableReady = await ensureUsageTable(PUSH_TABLE_ID, "ICHA Push Subscriptions", [
+      { key: "user_id", type: "string", size: 36, required: true },
+      { key: "endpoint", type: "string", size: 2048, required: true },
+      { key: "p256dh", type: "string", size: 256, required: true },
+      { key: "auth", type: "string", size: 256, required: true },
+      { key: "created_at", type: "datetime", required: true }
+    ], [{ key: "user_id_idx", type: "key", attributes: ["user_id"] }]);
+    if (pushTableReady) console.log("ICHA push subscription storage ready.");
+  } catch (error) {
+    pushTableReady = false;
+    console.error("Push subscription table setup failed: " + String(error.message || "unknown").slice(0, 160));
+  }
+}
+function pushWebUrl() { return usageTableUrl(PUSH_TABLE_ID); }
+function pushWebConfigured() {
+  return Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY && process.env.VAPID_SUBJECT);
+}
+const webPush = require("web-push");
+if (pushWebConfigured()) webPush.setVapidDetails(process.env.VAPID_SUBJECT, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
+app.get("/api/push/public-key", (_req, res) => {
+  if (!pushWebConfigured()) return res.status(503).json({ error: "Push notifications are not configured yet." });
+  return res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
+});
+app.post("/api/push/subscribe", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in before enabling notifications." });
+    if (!pushTableReady) return res.status(503).json({ error: "Notification storage is not ready. Please try again shortly." });
+    if (!pushWebConfigured()) return res.status(503).json({ error: "Push notifications are not configured." });
+    const subscription = req.body?.subscription;
+    const endpoint = String(subscription?.endpoint || "");
+    const p256dh = String(subscription?.keys?.p256dh || "");
+    const auth = String(subscription?.keys?.auth || "");
+    if (!endpoint.startsWith("https://") || endpoint.length > 2048 || !p256dh || p256dh.length > 256 || !auth || auth.length > 256) {
+      return res.status(400).json({ error: "Invalid push subscription." });
+    }
+    const rowId = crypto.createHash("sha256").update(String(current.account.$id) + "|" + endpoint).digest("hex").slice(0, 36);
+    const url = pushWebUrl() + "/rows/" + encodeURIComponent(rowId);
+    const data = { user_id: current.account.$id, endpoint, p256dh, auth, created_at: new Date().toISOString() };
+    let saved = await fetch(url, { method: "PUT", headers: usageHeaders(), body: JSON.stringify({ data }), signal: AbortSignal.timeout(12000) });
+    if (saved.status === 404) saved = await fetch(pushWebUrl() + "/rows", { method: "POST", headers: usageHeaders(), body: JSON.stringify({ rowId, data }), signal: AbortSignal.timeout(12000) });
+    if (saved.status === 409) saved = await fetch(url, { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ data }), signal: AbortSignal.timeout(12000) });
+    if (!saved.ok) return res.status(502).json({ error: "Could not save this notification subscription." });
+    return res.json({ ok: true, subscribed: true });
+  } catch (_) { return res.status(503).json({ error: "Could not enable push notifications right now." }); }
+});
+app.delete("/api/push/subscribe", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    const endpoint = String(req.body?.endpoint || "");
+    if (!endpoint.startsWith("https://")) return res.status(400).json({ error: "Invalid notification endpoint." });
+    const rowId = crypto.createHash("sha256").update(String(current.account.$id) + "|" + endpoint).digest("hex").slice(0, 36);
+    const deleted = await fetch(pushWebUrl() + "/rows/" + encodeURIComponent(rowId), { method: "DELETE", headers: usageHeaders(), signal: AbortSignal.timeout(10000) });
+    if (!deleted.ok && deleted.status !== 404) return res.status(502).json({ error: "Could not remove this notification subscription." });
+    return res.json({ ok: true, subscribed: false });
+  } catch (_) { return res.status(503).json({ error: "Could not update notification settings." }); }
+});
+app.get("/api/admin/push/stats", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    if (!isConfiguredAdmin(current.account)) return res.status(403).json({ error: "Administrator access is restricted." });
+    if (!pushTableReady) return res.status(503).json({ error: "Push subscription storage is not ready." });
+    const rows = await adminReadRows(PUSH_TABLE_ID, 500);
+    return res.json({ subscribers: rows.length, ready: pushWebConfigured() });
+  } catch (_) { return res.status(503).json({ error: "Could not load push notification status." }); }
+});
+app.post("/api/admin/push/send", async (req, res) => {
+  try {
+    const current = await requireAccount(req);
+    if (!current) return res.status(401).json({ error: "Please sign in." });
+    if (!isConfiguredAdmin(current.account)) return res.status(403).json({ error: "Administrator access is restricted." });
+    if (!pushTableReady || !pushWebConfigured()) return res.status(503).json({ error: "Push notification service is not configured." });
+    const title = String(req.body?.title || "").trim().slice(0, 80);
+    const message = String(req.body?.message || "").trim().slice(0, 500);
+    let targetUrl = String(req.body?.url || "/").trim().slice(0, 500);
+    if (!title || !message) return res.status(400).json({ error: "Enter a notification title and message." });
+    if (!targetUrl.startsWith("/") || targetUrl.startsWith("//")) targetUrl = "/";
+    const rows = await adminReadRows(PUSH_TABLE_ID, 500);
+    let sent = 0, failed = 0, removed = 0;
+    const payload = JSON.stringify({ title, body: message, url: targetUrl, icon: "/icon-192.png", badge: "/icon-192.png" });
+    for (const row of rows) {
+      try {
+        await webPush.sendNotification({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }, payload, { TTL: 86400, urgency: "normal" });
+        sent++;
+      } catch (error) {
+        failed++;
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          const rowId = row.$id || row.$rowId;
+          if (rowId) {
+            const del = await fetch(pushWebUrl() + "/rows/" + encodeURIComponent(rowId), { method: "DELETE", headers: usageHeaders(), signal: AbortSignal.timeout(8000) }).catch(() => null);
+            if (del?.ok || del?.status === 404) removed++;
+          }
+        }
+      }
+    }
+    return res.json({ ok: true, total: rows.length, sent, failed, removed });
+  } catch (error) { return res.status(503).json({ error: "Notification send failed: " + String(error.message || "temporary error").slice(0, 180) }); }
+});
 app.get("/api/admin/registrations", async (req, res) => {
   try {
     const current = await requireAccount(req);
@@ -1175,6 +1280,7 @@ ensureCustomerProfileTable();
 ensureWalletTable();
 ensureTrialDeviceTable().then((ready) => { trialDeviceTableReady = ready; if (ready) console.log("ICHA trial device checks ready."); });
 ensureUsageLedgerTables().then((ready) => { if (ready) console.log("ICHA durable usage and lifetime free-video ledgers ready."); });
+ensurePushSubscriptionsTable();
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log("ICHA AI Studio listening on port " + PORT);
