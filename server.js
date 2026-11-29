@@ -59,9 +59,12 @@ async function initDatabase(){
   try{
    // Subscribe first. Reading /me fields requires pages_read_engagement and should not block a valid Page token from connecting.
    await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
-   await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,active=TRUE,updated_at=NOW()`,[configured.id,configured.name,encryptToken(configured.token)]);
+   // Render environment credentials are bootstrap-only. Never overwrite a Page token
+   // already saved by Facebook Login: OAuth may have refreshed it more recently.
+   const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO NOTHING RETURNING page_id`,[configured.id,configured.name,encryptToken(configured.token)]);
    await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[configured.id]);
-   console.log("Connected Render-configured Facebook Page:",configured.id);
+   if(saved.rowCount)console.log("Bootstrapped Render-configured Facebook Page:",configured.id);
+   else console.log("Keeping existing database Page token; Render bootstrap token was not allowed to overwrite it:",configured.id);
    console.log("Subscribed IchaBot to Page webhooks:",configured.id);
   }catch(e){console.error("Could not connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
  }
@@ -148,8 +151,11 @@ async function processComment(v,page){
  }catch(e){
   const apiError=e.response?.data?.error||{};
   const code=Number(apiError.code||0);
-  const permanent=code===10||code===190||code===200;
-  console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:apiError.code||null,subcode:apiError.error_subcode||null,message:apiError.message||e.message,willRetry:!permanent});
+  // Graph API code 100/subcode 33 means the comment object is unavailable
+  // to this app/token; retrying the same webhook cannot repair that permission/access issue.
+  const subcode=Number(apiError.error_subcode||0);
+  const permanent=code===10||code===100||code===190||code===200;
+  console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:apiError.code||null,subcode:subcode||null,type:apiError.type||null,message:apiError.message||e.message,willRetry:!permanent});
   // Do not repeatedly retry events that Meta has definitively rejected for permissions,
   // account restrictions, or invalid tokens. New comments will be processed after Meta access is restored.
   await finishEvent(eventId,permanent);
