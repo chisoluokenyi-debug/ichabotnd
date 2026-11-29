@@ -20,30 +20,32 @@ A standalone Node.js web application hosted from the `studio/` folder. It is sep
 - HttpOnly, Secure, SameSite=Lax first-party session cookie.
 - Customer profile provisioning in the separate `icha_customer_profiles` table.
 - Customer profile rows are readable by the owning user but wallet credits are server-managed and not customer-editable.
-- Wallet balance display and Paystack **test-mode only** checkout.
+- Wallet balance display and Paystack checkout (the live service currently detects live mode; end-to-end live payment testing remains outstanding).
 - Server-side payment verification and transactional/idempotent wallet crediting.
 - Random first-party browser token and one-way hashed device-reuse signal for assessing repeat free-trial account use.
 - Non-billable Replicate and ElevenLabs connection checks.
 - Replicate MiniMax Video-01 image-to-video generation: 6-second clips from a customer-uploaded opening image and text prompt.
 - One lifetime free video claim per account and recognized first-party browser token, enforced by unique Appwrite records.
 - Durable Appwrite generation ledger, job status polling and customer-owned project history.
-- Strict monthly budget slot: one conservative ₦2,500 reservation per UTC calendar month for image-to-video, keeping total reservations below ₦3,000.
-- Atomic Appwrite transactions that create the free claim, job ledger row and monthly budget slot together.
+- Atomic Appwrite transactions that create the lifetime free claim and video job ledger entry, or deduct the paid video wallet amount together.
+- Replicate FLUX Schnell AI image generation, priced at ₦200 per image.
+- ElevenLabs text-to-speech and paid voice cloning routes; voice options depend on configured voice IDs and provider permissions.
 
 ## Remaining launch checks
 
 The following remain disabled or incomplete:
-- AI image generation, voice generation and voice cloning.
+- Talking-avatar and lip-synchronized video generation; the current video model animates an image from a text prompt but does not create verified speech-synchronized mouth movement.
+- Confirm male and female ElevenLabs voice IDs are configured before advertising all voice choices as available.
 - Real provider generation test with an owner-approved account. This consumes provider credits and must be approved before testing.
 
 
 - Live Paystack payments and collection of real customer funds.
 
-The public status endpoint reports generation readiness only after the provider token and all durable Appwrite usage tables are available. Each image-to-video generation reserves ₦2,500 in one unique monthly budget slot, enforcing the ₦3,000 reservation ceiling. The month rolls over at 00:00 UTC. A confirmed provider rejection releases the lifetime free claim and monthly slot; uncertain provider responses retain the reservation to avoid overspending. A confirmed provider failure releases the lifetime free claim for retry but retains the monthly reservation conservatively.
+The public status endpoint reports generation readiness only after the provider token and durable Appwrite usage tables are available. The month key in the video ledger is for reporting; the current service does not enforce a monthly AI-spending cap or monthly video-count limit. Paid videos cost ₦765 from the customer wallet. Explicit provider rejections release the lifetime free claim or refund a paid video; uncertain provider responses are retained for safe status review.
 
 The lifetime allowance is enforced per Appwrite account and recognized first-party browser token. The browser token is an abuse signal, not proof of a unique person; clearing cookies or changing browsers/devices can weaken device-based detection. Account-level one-time claims remain durable.
 
-The image-to-video model is Replicate's official MiniMax Video-01. Its published price is $0.50 per output video. The server reserves ₦2,500 per job using a stress exchange rate of ₦2,500/USD and a 2x buffer. This permits one reservation per UTC month under the ₦3,000 cap. Review provider invoices and FX rates before changing this reserve or model settings.
+The image-to-video model is Replicate MiniMax Video-01. Paid video generations cost ₦765 from the customer's wallet after the one lifetime free video. There is no monthly generation-count limit; wallet balance determines how many paid videos can be started. Review provider invoices and FX rates before changing this price or model settings.
 
 ## Database choice: Appwrite
 
@@ -72,7 +74,7 @@ Never put any secret in browser code, commit secrets to GitHub, or send them in 
 
 ## Payment and wallet safeguards
 
-- Paystack remains restricted to test mode; never collect real funds with this deployment.
+- The live deployment currently reports Paystack live mode and wallet storage ready. A successful end-to-end live transaction has not yet been confirmed.
 - The server verifies the payment reference, amount, currency and owning account before crediting.
 - A transactional receipt row prevents duplicate wallet credits on repeated callbacks or webhooks.
 - Customer profile rows are read-only to the customer; wallet balances are changed only by trusted server-side operations.
@@ -100,7 +102,7 @@ Before enabling any paid or public generation:
 ## Billing clarification (2026-11-28)
 - NGN 3,000 is the monthly site-maintenance subscription, not an AI-generation cap.
 - The one lifetime free image-to-video claim remains durable and atomic.
-- Paid video wallet debits and recurring maintenance subscription collection are not yet enabled. They require a business-approved per-video price, subscription ledger and renewal scheduler, and live Paystack configuration/testing.
+- Paid image-to-video wallet debits are implemented at ₦765 per video. The recurring ₦3,000 maintenance subscription is not automatically collected; explicit subscription and renewal billing still require implementation and testing.
 
 
 ## Paid image-to-video billing
