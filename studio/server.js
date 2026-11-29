@@ -567,7 +567,7 @@ async function usagePatchRow(tableId, rowId, data) {
   return response.json().catch(() => ({}));
 }
 async function usageFindClaimByDevice(deviceHash) {
-  const query = JSON.stringify({ method: "equal", column: "device_hash", values: [deviceHash] });
+  const query = JSON.stringify({ method: "equal", attribute: "device_hash", values: [deviceHash] });
   const url = usageTableUrl(FREE_VIDEO_CLAIMS_TABLE_ID) + "/rows?" +
     new URLSearchParams({ "queries[]": query, limit: "1" }).toString();
   const response = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(10000) });
@@ -939,12 +939,15 @@ app.get("/api/video/jobs", async (req, res) => {
     if (!usageLedgerReady) return res.status(503).json({ error: "Project history is not ready." });
     const databaseId = encodeURIComponent(process.env.APPWRITE_DATABASE_ID);
     const tableId = encodeURIComponent(USAGE_LEDGER_TABLE_ID);
-    const query = JSON.stringify({ method: "equal", column: "user_id", values: [current.account.$id] });
+    const query = JSON.stringify({ method: "equal", attribute: "user_id", values: [current.account.$id] });
     const url = appwriteBase() + "/tablesdb/" + databaseId + "/tables/" + tableId + "/rows?" +
       new URLSearchParams({ "queries[]": query, limit: "25" }).toString();
     const response = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(12000) });
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) return res.status(502).json({ error: "Could not load your projects." });
+    if (!response.ok) {
+      console.error("Project history query failed: HTTP " + response.status + ", type=" + String(body.type || "unknown").slice(0, 80) + ", message=" + String(body.message || "").slice(0, 180));
+      return res.status(502).json({ error: "Could not load your projects. Please try again shortly." });
+    }
     return res.json({ jobs: (body.rows || []).map((row) => ({
       jobId: row.job_id,
       prompt: row.prompt,
