@@ -255,9 +255,20 @@ body.is-authenticated #site-menu-toggle{display:block!important}
           <button type="button" data-dashboard-tab="projects">▤ My Projects &amp; History</button>
           <button type="button" data-dashboard-tab="wallet">₦ Wallet</button>
           <button type="button" data-dashboard-tab="profile">♙ My Account &amp; Settings</button>
+          <button type="button" data-dashboard-tab="admin" id="admin-dashboard-tab" hidden>⚙ Admin Dashboard</button>
           <button type="button" id="dashboard-logout" class="dashboard-logout">↪ Sign Out</button>
         </nav>
         <div class="dashboard-content">
+        <section class="dashboard-panel" data-dashboard-panel="admin" hidden>
+          <h3>Administrator Dashboard</h3><p>Private, read-only management view for authorized administrator accounts.</p>
+          <button class="btn" type="button" id="admin-refresh-btn">Refresh admin data</button><p id="admin-status" role="status" aria-live="polite">Loading administrator data…</p>
+          <div id="admin-summary" class="dashboard-cards"></div>
+          <h4>Customer accounts and wallet balances</h4><div id="admin-users"></div>
+          <h4>Wallet deposits and transactions</h4><div id="admin-payments"></div>
+          <h4>AI video usage</h4><div id="admin-videos"></div>
+          <h4>AI image and voice usage</h4><div id="admin-tools"></div>
+          <p style="color:#aab6ca;font-size:13px">This release is read-only. It does not change balances, charge users, or activate maintenance billing.</p>
+        </section>
         <section class="dashboard-panel" data-dashboard-panel="overview">
           <h3>Welcome to your dashboard</h3>
           <p>Manage your ICHA AI Studio account from this menu.</p>
@@ -413,7 +424,7 @@ document.getElementById("forgot-password-link").addEventListener("click",async e
 document.getElementById("show-login-btn").addEventListener("click",()=>setAuthMode("login"));
 document.getElementById("show-register-btn").addEventListener("click",()=>setAuthMode("register"));
 document.querySelectorAll('a[href="#account"]').forEach(link=>link.addEventListener("click",()=>setAuthMode("register")));
-async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.querySelectorAll("[data-dashboard-panel]").forEach(panel=>panel.hidden=panel.dataset.dashboardPanel!=="overview");document.querySelectorAll("[data-dashboard-tab]").forEach(item=>item.setAttribute("aria-current",item.dataset.dashboardTab==="overview"?"page":"false"));document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
+async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.querySelectorAll("[data-dashboard-panel]").forEach(panel=>panel.hidden=panel.dataset.dashboardPanel!=="overview");document.querySelectorAll("[data-dashboard-tab]").forEach(item=>item.setAttribute("aria-current",item.dataset.dashboardTab==="overview"?"page":"false"));document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;fetch("/api/admin/me",{credentials:"same-origin"}).then(r=>r.json()).then(a=>{document.getElementById("admin-dashboard-tab").hidden=!a.admin;}).catch(()=>{document.getElementById("admin-dashboard-tab").hidden=true;});authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
 let authSubmitting=false;
 authForm.addEventListener("submit",async event=>{
  event.preventDefault();
@@ -461,6 +472,7 @@ document.querySelectorAll("[data-dashboard-tab]").forEach(button=>button.addEven
  if(tab==="wallet"){walletSection.appendChild(walletPanel);walletPanel.hidden=false;refreshWallet();}
  if(tab==="video"){refreshVideoUsage();}
  if(tab==="projects"){refreshProjects();}
+ if(tab==="admin"){loadAdminDashboard();}
  if(tab!=="wallet"){walletPanel.hidden=true;}
 }));
 
@@ -561,6 +573,31 @@ document.getElementById("voice-form").addEventListener("submit",async event=>{
  try{const r=await fetch("/api/voice/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:textValue,language,gender})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||"Voice generation failed.");}const blob=await r.blob();if(!blob.size)throw new Error("The provider returned an empty audio file.");audio.src=URL.createObjectURL(blob);audio.hidden=false;await audio.play().catch(()=>{});message.textContent="Your speech is ready. Charged ₦"+(r.headers.get("X-ICHA-Charged-NGN")||"—")+".";await refreshWallet();}
  catch(e){message.textContent=e.message;await refreshWallet();}finally{button.disabled=false;}
 });
+
+function adminTable(targetId, rows, columns){
+ const target=document.getElementById(targetId);target.replaceChildren();
+ if(!rows||!rows.length){target.textContent="No records returned in the latest 100 rows.";return;}
+ const wrap=document.createElement("div");wrap.style.cssText="overflow-x:auto;border:1px solid #ffffff20;border-radius:10px";
+ const table=document.createElement("table");table.style.cssText="width:100%;border-collapse:collapse;font-size:13px;text-align:left";
+ const head=document.createElement("tr");columns.forEach(([label])=>{const th=document.createElement("th");th.textContent=label;th.style.cssText="padding:10px;border-bottom:1px solid #ffffff25;color:#9fe7d8";head.appendChild(th);});table.appendChild(head);
+ rows.forEach(row=>{const tr=document.createElement("tr");columns.forEach(([,key])=>{const td=document.createElement("td");let value=row[key];if(key==="amount_kobo")value="₦"+(Number(value||0)/100).toLocaleString("en-NG");else if(key==="credits")value="₦"+Number(value||0).toLocaleString("en-NG");td.textContent=value===undefined||value===null?"—":String(value);td.style.cssText="padding:9px;border-bottom:1px solid #ffffff12;max-width:220px;overflow-wrap:anywhere";tr.appendChild(td);});table.appendChild(tr);});
+ wrap.appendChild(table);target.appendChild(wrap);
+}
+async function loadAdminDashboard(){
+ const status=document.getElementById("admin-status");status.textContent="Loading secure admin records…";
+ try{
+  const response=await fetch("/api/admin/data",{credentials:"same-origin"}),data=await response.json();if(!response.ok)throw new Error(data.error||"Admin data unavailable.");
+  const summary=document.getElementById("admin-summary");summary.replaceChildren();
+  [["Users (latest 100)",data.summary.usersLoaded],["Deposits (loaded rows)", "₦"+data.summary.depositsNgn.toLocaleString("en-NG")],["Wallet balances (loaded rows)","₦"+data.summary.walletBalancesNgn.toLocaleString("en-NG")],["Video jobs",data.summary.videoJobsLoaded],["AI tool jobs",data.summary.aiToolJobsLoaded]].forEach(([label,value])=>{const card=document.createElement("div");card.className="dashboard-card";const strong=document.createElement("strong");strong.textContent=String(value);const small=document.createElement("small");small.textContent=label;card.append(strong,small);summary.appendChild(card);});
+  const t=data.tables;
+  adminTable("admin-users",t.icha_customer_profiles.rows,[["Name","full_name"],["Email","email"],["Status","status"],["Wallet","credits"],["Created","created_at"]]);
+  adminTable("admin-payments",t.icha_wallet_transactions.rows,[["User ID","user_id"],["Amount","amount_kobo"],["Status","status"],["Channel","channel"],["Created","created_at"]]);
+  adminTable("admin-videos",t.icha_ai_usage_ledger.rows,[["User ID","user_id"],["Status","status"],["Reserved NGN","reserved_ngn"],["Created","created_at"]]);
+  adminTable("admin-tools",t.icha_ai_tool_ledger.rows,[["User ID","user_id"],["Tool","tool"],["Amount NGN","amount_ngn"],["Status","status"],["Created","created_at"]]);
+  const errors=Object.entries(t).filter(([,v])=>v.error).map(([k,v])=>k+": "+v.error);status.textContent="Updated "+new Date(data.generatedAt).toLocaleString()+". "+(errors.length?"Unavailable: "+errors.join(" | "):"All tables responded.")+" Totals cover up to 100 recent rows per table."; 
+ }catch(error){status.textContent=error.message;}
+}
+document.getElementById("admin-refresh-btn").addEventListener("click",loadAdminDashboard);
 
 async function refreshWallet(){
  const panel=document.getElementById("wallet-panel");
