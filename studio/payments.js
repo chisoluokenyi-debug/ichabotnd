@@ -96,7 +96,7 @@ function validPaystackSignature(req) {
       const name = split.shift().trim();
       const value = split.join("=").trim();
       if (name === "t") {
-        if (timestamp !== null || !/^\\d+$/.test(value)) return false;
+        if (timestamp !== null || !/^\d+$/.test(value)) return false;
         timestamp = Number(value);
       } else if (name === "v1") {
         const colon = value.indexOf(":");
