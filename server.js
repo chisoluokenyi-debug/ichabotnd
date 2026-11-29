@@ -57,16 +57,16 @@ async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS settings(page_id TEXT PRIMARY KEY,welcome_enabled BOOLEAN NOT NULL DEFAULT TRUE,welcome_message TEXT NOT NULL DEFAULT 'Hello! Thanks for messaging us. How can we help you today?',default_enabled BOOLEAN NOT NULL DEFAULT TRUE,default_reply TEXT NOT NULL DEFAULT 'Thanks for your message. We will get back to you shortly.',default_reply_mode TEXT NOT NULL DEFAULT 'always',comment_enabled BOOLEAN NOT NULL DEFAULT TRUE,comment_reply TEXT NOT NULL DEFAULT 'Thanks for your comment!',updated_at TIMESTAMPTZ DEFAULT NOW())`);
  for(const configured of configuredPageCredentials()){
   try{
-   // Subscribe first. Reading /me fields requires pages_read_engagement and should not block a valid Page token from connecting.
+   // Render is the configured source of truth for this Page. Validate the supplied
+   // token against the exact Page before saving it; never log or expose the token.
+   const verified=await axios.get(GRAPH_BASE+"/"+configured.id,{params:{fields:"id,name",access_token:configured.token},timeout:15000});
+   if(String(verified.data?.id||"")!==String(configured.id))throw new Error("Render Page token did not verify against the configured Page ID.");
    await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
-   // Render environment credentials are bootstrap-only. Never overwrite a Page token
-   // already saved by Facebook Login: OAuth may have refreshed it more recently.
-   const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO NOTHING RETURNING page_id`,[configured.id,configured.name,encryptToken(configured.token)]);
+   const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,active=TRUE,updated_at=NOW() RETURNING page_id`,[configured.id,String(verified.data.name||configured.name),encryptToken(configured.token)]);
    await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[configured.id]);
-   if(saved.rowCount)console.log("Bootstrapped Render-configured Facebook Page:",configured.id);
-   else console.log("Keeping existing database Page token; Render bootstrap token was not allowed to overwrite it:",configured.id);
+   if(saved.rowCount)console.log("Verified Render Page token and synchronized it to the active database Page:",configured.id);
    console.log("Subscribed IchaBot to Page webhooks:",configured.id);
-  }catch(e){console.error("Could not connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
+  }catch(e){console.error("Could not verify or connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
  }
  await pool.query(`CREATE TABLE IF NOT EXISTS saved_messages(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS saved_messages_page_idx ON saved_messages(page_id,updated_at DESC)`);
