@@ -272,6 +272,19 @@ body.is-authenticated #site-menu-toggle{display:block!important}
             </div>
             <div id="admin-notifications"></div>
           </div>
+          <div class="dashboard-panel" style="margin-top:16px;min-height:0">
+            <h4 style="margin-top:0">Send push notifications</h4>
+            <p id="admin-push-status" role="status" aria-live="polite">Loading subscribed users…</p>
+            <form id="admin-push-form" style="display:grid;gap:10px;max-width:680px">
+              <label for="admin-push-title">Notification title</label>
+              <input id="admin-push-title" maxlength="80" required placeholder="ICHA AI Studio update">
+              <label for="admin-push-message">Message</label>
+              <textarea id="admin-push-message" maxlength="500" required rows="3" placeholder="Write your message to subscribers"></textarea>
+              <label for="admin-push-url">Open this page when tapped (optional)</label>
+              <input id="admin-push-url" maxlength="500" placeholder="/">
+              <button class="btn" id="admin-push-send" type="submit">Send to all subscribed users</button>
+            </form>
+          </div>
           <h4>Customer accounts and wallet balances</h4><div id="admin-users"></div>
           <h4>Wallet deposits and transactions</h4><div id="admin-payments"></div>
           <h4>AI video usage</h4><div id="admin-videos"></div>
@@ -281,6 +294,11 @@ body.is-authenticated #site-menu-toggle{display:block!important}
         <section class="dashboard-panel" data-dashboard-panel="overview">
           <h3>Welcome to your dashboard</h3>
           <p>Manage your ICHA AI Studio account from this menu.</p>
+          <div id="push-optin-panel" class="dashboard-panel" style="margin:12px 0;min-height:0">
+            <strong>Get ICHA AI Studio updates</strong>
+            <p id="push-optin-status">Enable notifications to receive important updates and creator announcements.</p>
+            <button class="btn" type="button" id="push-optin-enable">Enable notifications</button>
+          </div>
           <div class="dashboard-cards">
             <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="video"><strong>AI video</strong><small>Create videos from your ideas.</small><span class="dashboard-action-label">Open AI Video →</span></button>
             <button type="button" class="dashboard-card dashboard-card-action" data-dashboard-open="voice"><strong>Voice studio</strong><small>Create voiceovers and manage permitted voice tools.</small><span class="dashboard-action-label">Open Voice Studio →</span></button>
@@ -433,7 +451,7 @@ document.getElementById("forgot-password-link").addEventListener("click",async e
 document.getElementById("show-login-btn").addEventListener("click",()=>setAuthMode("login"));
 document.getElementById("show-register-btn").addEventListener("click",()=>setAuthMode("register"));
 document.querySelectorAll('a[href="#account"]').forEach(link=>link.addEventListener("click",()=>setAuthMode("register")));
-async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.querySelectorAll("[data-dashboard-panel]").forEach(panel=>panel.hidden=panel.dataset.dashboardPanel!=="overview");document.querySelectorAll("[data-dashboard-tab]").forEach(item=>item.setAttribute("aria-current",item.dataset.dashboardTab==="overview"?"page":"false"));document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;fetch("/api/admin/me",{credentials:"same-origin"}).then(r=>r.json()).then(a=>{document.getElementById("admin-dashboard-tab").hidden=!a.admin;}).catch(()=>{document.getElementById("admin-dashboard-tab").hidden=true;});authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
+async function refreshAccount(){try{const response=await fetch("/api/auth/me",{credentials:"same-origin"});const data=await response.json();const dashboard=document.getElementById("customer-dashboard");const authSection=document.getElementById("account");const headerAuth=document.getElementById("header-auth-link");const headerDashboard=document.getElementById("header-dashboard-link");if(data.authenticated){syncPushOptInUi();accountDetails.hidden=true;dashboard.hidden=false;document.body.classList.add("is-authenticated");authSection.classList.add("is-authenticated");document.querySelectorAll("[data-dashboard-panel]").forEach(panel=>panel.hidden=panel.dataset.dashboardPanel!=="overview");document.querySelectorAll("[data-dashboard-tab]").forEach(item=>item.setAttribute("aria-current",item.dataset.dashboardTab==="overview"?"page":"false"));document.getElementById("dashboard-profile-details").textContent=data.user.name+" · "+data.user.email;fetch("/api/admin/me",{credentials:"same-origin"}).then(r=>r.json()).then(a=>{document.getElementById("admin-dashboard-tab").hidden=!a.admin;}).catch(()=>{document.getElementById("admin-dashboard-tab").hidden=true;});authForm.hidden=true;authMessage.hidden=true;headerAuth.hidden=true;headerDashboard.hidden=false;document.getElementById("auth-title").textContent="Your workspace";document.getElementById("auth-description").textContent="Welcome back, "+data.user.name+". Choose a tool from your workspace menu.";document.getElementById("dashboard-menu").classList.remove("menu-open");document.getElementById("dashboard-menu-toggle").setAttribute("aria-expanded","false");}else{document.body.classList.remove("is-authenticated");authSection.classList.remove("is-authenticated");accountDetails.hidden=true;dashboard.hidden=true;authForm.hidden=false;authMessage.hidden=false;headerAuth.hidden=false;headerDashboard.hidden=true;setAuthMode(authMode);}}catch(_){authNotice("Account service is temporarily unavailable.",true)}}
 let authSubmitting=false;
 authForm.addEventListener("submit",async event=>{
  event.preventDefault();
@@ -593,6 +611,65 @@ function adminTable(targetId, rows, columns){
  rows.forEach(row=>{const tr=document.createElement("tr");columns.forEach(([,key])=>{const td=document.createElement("td");let value=row[key];if(key==="amount_kobo")value="₦"+(Number(value||0)/100).toLocaleString("en-NG");else if(key==="credits")value="₦"+Number(value||0).toLocaleString("en-NG");td.textContent=value===undefined||value===null?"—":String(value);td.style.cssText="padding:9px;border-bottom:1px solid #ffffff12;max-width:220px;overflow-wrap:anywhere";tr.appendChild(td);});table.appendChild(tr);});
  wrap.appendChild(table);target.appendChild(wrap);
 }
+
+function pushBase64ToBytes(base64String){
+ const padding="=".repeat((4-base64String.length%4)%4);
+ const base64=(base64String+padding).replace(/-/g,"+").replace(/_/g,"/");
+ const raw=atob(base64);const output=new Uint8Array(raw.length);
+ for(let i=0;i<raw.length;i++)output[i]=raw.charCodeAt(i);
+ return output;
+}
+async function syncPushOptInUi(){
+ const panel=document.getElementById("push-optin-panel");if(!panel)return;
+ const status=document.getElementById("push-optin-status"),button=document.getElementById("push-optin-enable");
+ if(!("serviceWorker" in navigator)||!("PushManager" in window)){status.textContent="Push notifications are not supported by this browser.";button.hidden=true;return;}
+ try{
+  const permission=Notification.permission;
+  if(permission==="denied"){status.textContent="Notifications are blocked in your browser settings. You can enable them there.";button.hidden=true;return;}
+  const registration=await navigator.serviceWorker.register("/service-worker.js");
+  const existing=await registration.pushManager.getSubscription();
+  if(existing){
+   await fetch("/api/push/subscribe",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({subscription:existing.toJSON()})});
+   status.textContent="Notifications are enabled on this device.";button.textContent="Notifications enabled";button.disabled=true;return;
+  }
+  status.textContent="Enable notifications to receive important updates and creator announcements.";
+ }catch(_){status.textContent="Notification setup is temporarily unavailable. Try again later.";}
+}
+document.getElementById("push-optin-enable")?.addEventListener("click",async()=>{
+ const button=document.getElementById("push-optin-enable"),status=document.getElementById("push-optin-status");
+ button.disabled=true;status.textContent="Requesting notification permission…";
+ try{
+  if(!("Notification" in window)||!("serviceWorker" in navigator))throw new Error("This browser does not support push notifications.");
+  const permission=await Notification.requestPermission();
+  if(permission!=="granted")throw new Error("You did not allow notifications. You can change this in your browser settings.");
+  const keyResponse=await fetch("/api/push/public-key",{credentials:"same-origin"}),keyData=await keyResponse.json();
+  if(!keyResponse.ok)throw new Error(keyData.error||"Push notifications are not configured.");
+  const registration=await navigator.serviceWorker.register("/service-worker.js");
+  const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushBase64ToBytes(keyData.publicKey)});
+  const saved=await fetch("/api/push/subscribe",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({subscription:subscription.toJSON()})});
+  const result=await saved.json();if(!saved.ok)throw new Error(result.error||"Could not save notification settings.");
+  status.textContent="You are subscribed. You can now receive ICHA AI Studio notifications.";
+  button.textContent="Notifications enabled";
+ }catch(error){status.textContent=error.message;button.disabled=false;}
+});
+async function loadAdminPushStats(){
+ const status=document.getElementById("admin-push-status");
+ try{const r=await fetch("/api/admin/push/stats",{credentials:"same-origin"}),d=await r.json();if(!r.ok)throw new Error(d.error||"Could not load subscribers.");
+  status.textContent=d.ready?d.subscribers+" users have enabled push notifications.":"Push service configuration is incomplete.";
+ }catch(error){status.textContent=error.message;}
+}
+document.getElementById("admin-push-form")?.addEventListener("submit",async event=>{
+ event.preventDefault();const button=document.getElementById("admin-push-send"),status=document.getElementById("admin-push-status");
+ const title=document.getElementById("admin-push-title").value.trim(),message=document.getElementById("admin-push-message").value.trim(),url=document.getElementById("admin-push-url").value.trim()||"/";
+ if(!title||!message){status.textContent="Enter a title and message first.";return;}
+ button.disabled=true;button.textContent="Sending…";status.textContent="Sending to subscribed users…";
+ try{
+  const response=await fetch("/api/admin/push/send",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({title,message,url})});
+  const data=await response.json();if(!response.ok)throw new Error(data.error||"Could not send notifications.");
+  status.textContent="Notification complete: "+data.sent+" sent, "+data.failed+" failed, "+data.removed+" expired subscriptions removed (out of "+data.total+").";
+ }catch(error){status.textContent=error.message;}
+ finally{button.disabled=false;button.textContent="Send to all subscribed users";}
+});
 function renderAdminRegistrations(registrations){
  const target=document.getElementById("admin-notifications");target.replaceChildren();
  if(!Array.isArray(registrations)||!registrations.length){target.textContent="No registrations found yet.";return;}
@@ -618,7 +695,7 @@ async function loadAdminRegistrations(showBrowserAlert=false){
  }catch(error){status.textContent=error.message;}
 }
 async function loadAdminDashboard(){
- const status=document.getElementById("admin-status");status.textContent="Loading secure admin records…";
+ const status=document.getElementById("admin-status");status.textContent="Loading secure admin records…";loadAdminPushStats();
  try{
   const response=await fetch("/api/admin/data",{credentials:"same-origin"}),data=await response.json();if(!response.ok)throw new Error(data.error||"Admin data unavailable.");
   const summary=document.getElementById("admin-summary");summary.replaceChildren();
