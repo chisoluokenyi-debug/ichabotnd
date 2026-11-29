@@ -774,7 +774,7 @@ app.post("/api/voice/generate", async (req, res) => {
     const amountNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
     jobId = "vox_" + crypto.randomBytes(16).toString("hex");
     await reserveAiToolCharge({ userId: current.account.$id, jobId, tool: "voice", amountNgn, characters: text.length });
-    const body = { text, model_id: "eleven_v4" };
+    const body = { text, model_id: "eleven_v3" };
     if (language !== "auto") body.language_code = language;
     let providerResponse;
     try {
@@ -787,9 +787,16 @@ app.post("/api/voice/generate", async (req, res) => {
       return res.status(202).json({ jobId, status: "provider_uncertain", error: "The voice provider timed out. Your charge is held pending review; please do not submit the same request again yet." });
     }
     if (!providerResponse.ok) {
+      const providerErrorText = await providerResponse.text().catch(() => "");
+      let providerMessage = "";
+      try {
+        const parsed = JSON.parse(providerErrorText);
+        providerMessage = String(parsed?.detail?.message || parsed?.detail || parsed?.message || parsed?.error || "");
+      } catch (_) {}
+      providerMessage = providerMessage.replace(/[\\r\\n]+/g, " ").slice(0, 220);
       if (providerResponse.status >= 400 && providerResponse.status < 500) {
         await refundAiToolCharge(jobId, "Voice provider rejected the request; wallet refunded.").catch(() => false);
-        return res.status(502).json({ error: "Voice provider rejected this language or voice. Any wallet charge has been refunded." });
+        return res.status(502).json({ error: "ElevenLabs rejected this voice request (" + providerResponse.status + "). " + (providerMessage || "Check your voice permissions, plan and selected language.") + " Any wallet charge has been refunded." });
       }
       await usagePatchRow("icha_ai_tool_ledger", jobId, { status: "provider_uncertain", error_message: "Voice provider server error; reservation retained.", updated_at: new Date().toISOString() }).catch(() => {});
       return res.status(202).json({ jobId, status: "provider_uncertain", error: "Voice provider is temporarily unavailable. Your reservation is held safely." });
