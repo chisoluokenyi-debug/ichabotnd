@@ -563,6 +563,44 @@ async function refreshProjects(){
     const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=job.outputUrl;
     video.style.cssText="display:block;width:100%;max-width:620px;border-radius:10px;margin-top:10px";
     card.appendChild(video);
+    if(String(job.status||"").toLowerCase()==="succeeded"){
+     const lipForm=document.createElement("form");lipForm.style.cssText="display:grid;gap:8px;margin-top:14px;padding:12px;border:1px solid #22d3c555;border-radius:10px";
+     const heading=document.createElement("strong");heading.textContent="Make this video speak";
+     const speech=document.createElement("textarea");speech.required=true;speech.maxLength=5000;speech.rows=3;speech.placeholder="Type the words you want the person to say…";speech.style.cssText="width:100%;padding:10px;border-radius:8px;background:#0b1220;color:white;border:1px solid #ffffff30";
+     const controls=document.createElement("div");controls.style.cssText="display:grid;grid-template-columns:1fr 1fr;gap:8px";
+     const voice=document.createElement("select");voice.style.cssText="padding:10px;border-radius:8px;background:#0b1220;color:white";
+     [["female","Female voice"],["male","Male voice"]].forEach(([v,t])=>{const o=document.createElement("option");o.value=v;o.textContent=t;voice.appendChild(o);});
+     const lang=document.createElement("select");lang.style.cssText=voice.style.cssText;
+     [["auto","Auto detect"],["en","English"],["ha","Hausa"],["yo","Yoruba"],["fr","French"],["ar","Arabic"],["es","Spanish"]].forEach(([v,t])=>{const o=document.createElement("option");o.value=v;o.textContent=t;lang.appendChild(o);});
+     controls.append(voice,lang);
+     const make=document.createElement("button");make.type="submit";make.className="btn";make.textContent="Generate talking video";
+     const lipStatus=document.createElement("p");lipStatus.setAttribute("role","status");lipStatus.setAttribute("aria-live","polite");lipStatus.style.cssText="margin:0;color:#aab6ca;font-size:13px";
+     lipForm.append(heading,speech,controls,make,lipStatus);
+     lipForm.addEventListener("submit",async ev=>{
+      ev.preventDefault();if(!speech.value.trim())return;
+      make.disabled=true;lipStatus.textContent="Generating speech and synchronizing the lips…";
+      try{
+       const started=await fetch("/api/video/lipsync",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({videoJobId:job.jobId,text:speech.value.trim(),gender:voice.value,language:lang.value})});
+       const data=await started.json().catch(()=>({}));if(!started.ok)throw new Error(data.error||"Could not start lip-sync.");
+       if(!data.jobId){lipStatus.textContent=data.message||"Request submitted.";return;}
+       lipStatus.textContent=data.message||"Talking video is processing.";
+       let tries=0;
+       const poll=async()=>{
+        tries++;const check=await fetch("/api/video/lipsync/"+encodeURIComponent(data.jobId),{credentials:"same-origin",cache:"no-store"});const result=await check.json().catch(()=>({}));
+        if(!check.ok)throw new Error(result.error||"Could not check lip-sync progress.");
+        if(result.status==="succeeded"&&/^https:\/\//i.test(result.outputUrl||"")){
+         const finalVideo=document.createElement("video");finalVideo.controls=true;finalVideo.playsInline=true;finalVideo.preload="metadata";finalVideo.src=result.outputUrl;finalVideo.style.cssText="display:block;width:100%;max-width:620px;border-radius:10px;margin-top:10px";
+         const finalLabel=document.createElement("strong");finalLabel.textContent="Talking video";lipForm.replaceWith(finalLabel,finalVideo);await refreshWallet();return;
+        }
+        if(["failed","refunded"].includes(result.status)){lipStatus.textContent=result.error||"Lip-sync failed. Your speech charge has been refunded.";make.disabled=false;await refreshWallet();return;}
+        if(tries<90){lipStatus.textContent="Lip-sync is processing…";setTimeout(()=>poll().catch(err=>{lipStatus.textContent=err.message;make.disabled=false;}),5000);}
+        else{lipStatus.textContent="Still processing. Refresh this project later; do not submit it again yet.";make.disabled=false;}
+       };
+       await poll();
+      }catch(err){lipStatus.textContent=err.message;make.disabled=false;await refreshWallet();}
+     });
+     card.appendChild(lipForm);
+    }
    }else if(job.error){
     const error=document.createElement("p");error.textContent=job.error;error.style.color="#ffb4b4";card.appendChild(error);
    }else if(!["succeeded","failed","canceled"].includes(String(job.status||"").toLowerCase())){
