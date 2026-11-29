@@ -768,8 +768,8 @@ app.post("/api/voice/generate", async (req, res) => {
     const allowedLanguages = new Set(["auto", "en", "ha", "yo", "ig", "fr", "ar", "es"]);
     if (!allowedLanguages.has(language)) return res.status(400).json({ error: "Please select a supported language." });
     if (language === "ig") return res.status(422).json({ error: "Igbo speech is not currently confirmed by this voice provider. Please use Auto or another supported language." });
-    const selectedVoiceId = gender === "male" ? process.env.ELEVENLABS_MALE_VOICE_ID : process.env.ELEVENLABS_FEMALE_VOICE_ID;
-    if (!process.env.ELEVENLABS_API_KEY || !selectedVoiceId) return res.status(503).json({ error: "This voice option is not configured yet. The administrator must add the matching ElevenLabs male/female voice ID. No charge has been made." });
+    const selectedVoiceId = gender === "male" ? (process.env.ELEVENLABS_MALE_VOICE_ID || "JBFqnCBsd6RMkjVDRZzb") : (process.env.ELEVENLABS_FEMALE_VOICE_ID || "EXAVITQu4vr4xnSDxMaL");
+    if (!process.env.ELEVENLABS_API_KEY || !selectedVoiceId) return res.status(503).json({ error: "ElevenLabs is not configured. Add ELEVENLABS_API_KEY in Render. No charge has been made." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready." });
     const amountNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
     jobId = "vox_" + crypto.randomBytes(16).toString("hex");
@@ -970,7 +970,7 @@ app.post("/api/video/lipsync", async (req, res) => {
     if (!videoJob || videoJob.user_id !== current.account.$id || videoJob.status !== "succeeded" || !/^https:\/\//i.test(String(videoJob.output_url || ""))) {
       return res.status(404).json({ error: "That completed video was not found in your account. Refresh My Projects and try again." });
     }
-    const voiceId = gender === "male" ? process.env.ELEVENLABS_MALE_VOICE_ID : process.env.ELEVENLABS_FEMALE_VOICE_ID;
+    const voiceId = gender === "male" ? (process.env.ELEVENLABS_MALE_VOICE_ID || "JBFqnCBsd6RMkjVDRZzb") : (process.env.ELEVENLABS_FEMALE_VOICE_ID || "EXAVITQu4vr4xnSDxMaL");
     if (!voiceId) return res.status(503).json({ error: "The selected voice is not configured. No charge has been made." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready. No generation was started." });
     const chargeNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
