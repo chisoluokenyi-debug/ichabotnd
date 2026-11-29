@@ -263,6 +263,15 @@ body.is-authenticated #site-menu-toggle{display:block!important}
           <h3>Administrator Dashboard</h3><p>Private, read-only management view for authorized administrator accounts.</p>
           <button class="btn" type="button" id="admin-refresh-btn">Refresh admin data</button><p id="admin-status" role="status" aria-live="polite">Loading administrator data…</p>
           <div id="admin-summary" class="dashboard-cards"></div>
+          <div class="dashboard-panel" style="margin-top:16px;min-height:0">
+            <h4 style="margin-top:0">New registration notifications</h4>
+            <p id="admin-notification-status" role="status" aria-live="polite">Registration alerts load with the dashboard.</p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin:10px 0">
+              <button class="btn" type="button" id="admin-notifications-refresh">Refresh registrations</button>
+              <button class="btn secondary" type="button" id="admin-enable-alerts">Enable browser alerts</button>
+            </div>
+            <div id="admin-notifications"></div>
+          </div>
           <h4>Customer accounts and wallet balances</h4><div id="admin-users"></div>
           <h4>Wallet deposits and transactions</h4><div id="admin-payments"></div>
           <h4>AI video usage</h4><div id="admin-videos"></div>
@@ -574,6 +583,7 @@ document.getElementById("voice-form").addEventListener("submit",async event=>{
  catch(e){message.textContent=e.message;await refreshWallet();}finally{button.disabled=false;}
 });
 
+
 function adminTable(targetId, rows, columns){
  const target=document.getElementById(targetId);target.replaceChildren();
  if(!rows||!rows.length){target.textContent="No records returned in the latest 100 rows.";return;}
@@ -583,21 +593,60 @@ function adminTable(targetId, rows, columns){
  rows.forEach(row=>{const tr=document.createElement("tr");columns.forEach(([,key])=>{const td=document.createElement("td");let value=row[key];if(key==="amount_kobo")value="₦"+(Number(value||0)/100).toLocaleString("en-NG");else if(key==="credits")value="₦"+Number(value||0).toLocaleString("en-NG");td.textContent=value===undefined||value===null?"—":String(value);td.style.cssText="padding:9px;border-bottom:1px solid #ffffff12;max-width:220px;overflow-wrap:anywhere";tr.appendChild(td);});table.appendChild(tr);});
  wrap.appendChild(table);target.appendChild(wrap);
 }
+function renderAdminRegistrations(registrations){
+ const target=document.getElementById("admin-notifications");target.replaceChildren();
+ if(!Array.isArray(registrations)||!registrations.length){target.textContent="No registrations found yet.";return;}
+ const list=document.createElement("div");list.style.cssText="display:grid;gap:8px";
+ registrations.forEach(user=>{const item=document.createElement("div");item.className="dashboard-card";item.style.cssText="padding:12px";
+  const name=document.createElement("strong");name.textContent=user.name||"New customer";
+  const email=document.createElement("div");email.textContent=user.email||"Email unavailable";email.style.cssText="color:#aab6ca;font-size:13px;overflow-wrap:anywhere";
+  const date=document.createElement("small");date.textContent=user.createdAt?new Date(user.createdAt).toLocaleString():"Registration date unavailable";date.style.cssText="color:#9aa7bd";
+  item.append(name,email,date);list.appendChild(item);
+ });target.appendChild(list);
+}
+async function loadAdminRegistrations(showBrowserAlert=false){
+ const status=document.getElementById("admin-notification-status");status.textContent="Checking recent registrations…";
+ try{
+  const response=await fetch("/api/admin/registrations",{credentials:"same-origin"}),data=await response.json();
+  if(!response.ok)throw new Error(data.error||"Could not load registrations.");
+  renderAdminRegistrations(data.registrations||[]);
+  status.textContent=(data.registrations||[]).length+" recent registrations. Last checked "+new Date().toLocaleTimeString()+".";
+  const newest=(data.registrations||[])[0],stamp=newest?.createdAt||newest?.id||"";
+  if(showBrowserAlert&&newest&&window.Notification&&Notification.permission==="granted"&&window.__ichaLastRegistrationNotice!==stamp){
+   new Notification("New ICHA AI Studio registration",{body:(newest.name||"A new user")+" · "+(newest.email||"")});window.__ichaLastRegistrationNotice=stamp;
+  }
+ }catch(error){status.textContent=error.message;}
+}
 async function loadAdminDashboard(){
  const status=document.getElementById("admin-status");status.textContent="Loading secure admin records…";
  try{
   const response=await fetch("/api/admin/data",{credentials:"same-origin"}),data=await response.json();if(!response.ok)throw new Error(data.error||"Admin data unavailable.");
   const summary=document.getElementById("admin-summary");summary.replaceChildren();
-  [["Users (latest 100)",data.summary.usersLoaded],["Deposits (loaded rows)", "₦"+data.summary.depositsNgn.toLocaleString("en-NG")],["Wallet balances (loaded rows)","₦"+data.summary.walletBalancesNgn.toLocaleString("en-NG")],["Video jobs",data.summary.videoJobsLoaded],["AI tool jobs",data.summary.aiToolJobsLoaded]].forEach(([label,value])=>{const card=document.createElement("div");card.className="dashboard-card";const strong=document.createElement("strong");strong.textContent=String(value);const small=document.createElement("small");small.textContent=label;card.append(strong,small);summary.appendChild(card);});
+  [["Users (latest 100)",data.summary.usersLoaded],["Deposits (loaded rows)","₦"+data.summary.depositsNgn.toLocaleString("en-NG")],["Wallet balances (loaded rows)","₦"+data.summary.walletBalancesNgn.toLocaleString("en-NG")],["Video jobs",data.summary.videoJobsLoaded],["AI tool jobs",data.summary.aiToolJobsLoaded]].forEach(([label,value])=>{const card=document.createElement("div");card.className="dashboard-card";const strong=document.createElement("strong");strong.textContent=String(value);const small=document.createElement("small");small.textContent=label;card.append(strong,small);summary.appendChild(card);});
   const t=data.tables;
   adminTable("admin-users",t.icha_customer_profiles.rows,[["Name","full_name"],["Email","email"],["Status","status"],["Wallet","credits"],["Created","created_at"]]);
   adminTable("admin-payments",t.icha_wallet_transactions.rows,[["User ID","user_id"],["Amount","amount_kobo"],["Status","status"],["Channel","channel"],["Created","created_at"]]);
   adminTable("admin-videos",t.icha_ai_usage_ledger.rows,[["User ID","user_id"],["Status","status"],["Reserved NGN","reserved_ngn"],["Created","created_at"]]);
   adminTable("admin-tools",t.icha_ai_tool_ledger.rows,[["User ID","user_id"],["Tool","tool"],["Amount NGN","amount_ngn"],["Status","status"],["Created","created_at"]]);
-  const errors=Object.entries(t).filter(([,v])=>v.error).map(([k,v])=>k+": "+v.error);status.textContent="Updated "+new Date(data.generatedAt).toLocaleString()+". "+(errors.length?"Unavailable: "+errors.join(" | "):"All tables responded.")+" Totals cover up to 100 recent rows per table."; 
+  const errors=Object.entries(t).filter(([,v])=>v.error).map(([k,v])=>k+": "+v.error);
+  status.textContent="Updated "+new Date(data.generatedAt).toLocaleString()+". "+(errors.length?"Unavailable: "+errors.join(" | "):"All tables responded.")+" Totals cover up to 100 recent rows per table.";
+  await loadAdminRegistrations(false);
  }catch(error){status.textContent=error.message;}
 }
 document.getElementById("admin-refresh-btn").addEventListener("click",loadAdminDashboard);
+document.getElementById("admin-notifications-refresh").addEventListener("click",()=>loadAdminRegistrations(false));
+document.getElementById("admin-enable-alerts").addEventListener("click",async()=>{
+ const status=document.getElementById("admin-notification-status");
+ if(!("Notification" in window)){status.textContent="Browser notifications are not supported on this device/browser.";return;}
+ const permission=await Notification.requestPermission();
+ status.textContent=permission==="granted"?"Browser alerts enabled. Keep ICHA AI Studio open to receive registration alerts.":"Browser alerts were not enabled. You can still see registrations here.";
+});
+let adminRegistrationPoll=null;
+function startAdminRegistrationPolling(){
+ if(adminRegistrationPoll)clearInterval(adminRegistrationPoll);
+ adminRegistrationPoll=setInterval(()=>{const panel=document.querySelector('[data-dashboard-panel="admin"]');if(panel&&!panel.hidden)loadAdminRegistrations(true);},30000);
+}
+startAdminRegistrationPolling();
 
 async function refreshWallet(){
  const panel=document.getElementById("wallet-panel");
