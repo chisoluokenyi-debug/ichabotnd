@@ -514,6 +514,9 @@ document.querySelectorAll("[data-dashboard-tab]").forEach(button=>button.addEven
  if(tab!=="wallet"){walletPanel.hidden=true;}
 }));
 
+function clearElementChildren(element){
+ while(element&&element.firstChild)element.removeChild(element.firstChild);
+}
 async function refreshVideoUsage(){
  const status=document.getElementById("video-usage-status"),button=document.getElementById("video-generate-btn");
  try{
@@ -546,7 +549,7 @@ async function refreshProjects(){
    }catch(_){}
    return job;
   }));
-  list.replaceChildren();
+  clearElementChildren(list);
   if(!jobs.length){
    const p=document.createElement("p");p.textContent="No videos yet. Your generated projects will appear here.";list.appendChild(p);return;
   }
@@ -617,9 +620,9 @@ document.getElementById("refresh-projects-btn").addEventListener("click",refresh
 document.getElementById("image-form").addEventListener("submit",async event=>{
  event.preventDefault();const prompt=document.getElementById("image-prompt").value.trim(),button=document.getElementById("image-generate-btn"),message=document.getElementById("image-message"),result=document.getElementById("image-result");
  if(prompt.length<5){message.textContent="Describe the image in at least 5 characters.";return;}
- button.disabled=true;message.textContent="Reserving ₦200 and starting image generation…";result.replaceChildren();
+ button.disabled=true;message.textContent="Reserving ₦200 and starting image generation…";clearElementChildren(result);
  try{const r=await fetch("/api/image/generate",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});const d=await r.json();if(!r.ok)throw new Error(d.error||"Image generation could not start.");message.textContent=d.message||"Image generation started.";await refreshWallet();
- if(d.jobId){let tries=0;const poll=async()=>{tries++;const rr=await fetch("/api/image/jobs/"+encodeURIComponent(d.jobId),{credentials:"same-origin"});const jj=await rr.json().catch(()=>({}));if(rr.ok&&jj.status==="succeeded"&&jj.outputUrl){const img=document.createElement("img");img.src=jj.outputUrl;img.alt="Generated image";img.style.cssText="display:block;max-width:100%;border-radius:12px;margin-top:12px";result.replaceChildren(img);message.textContent="Your image is ready.";await refreshWallet();return;}if(jj.status==="failed"||jj.status==="refunded"){message.textContent=jj.error||"Image generation failed. Your wallet has been refunded.";await refreshWallet();return;}if(tries<40)setTimeout(poll,5000);else message.textContent="Still processing. Refresh My Projects in a moment.";};setTimeout(poll,5000);}
+ if(d.jobId){let tries=0;const poll=async()=>{tries++;const rr=await fetch("/api/image/jobs/"+encodeURIComponent(d.jobId),{credentials:"same-origin"});const jj=await rr.json().catch(()=>({}));if(rr.ok&&jj.status==="succeeded"&&jj.outputUrl){const img=document.createElement("img");img.src=jj.outputUrl;img.alt="Generated image";img.style.cssText="display:block;max-width:100%;border-radius:12px;margin-top:12px";clearElementChildren(result);result.appendChild(img);message.textContent="Your image is ready.";await refreshWallet();return;}if(jj.status==="failed"||jj.status==="refunded"){message.textContent=jj.error||"Image generation failed. Your wallet has been refunded.";await refreshWallet();return;}if(tries<40)setTimeout(poll,5000);else message.textContent="Still processing. Refresh My Projects in a moment.";};setTimeout(poll,5000);}
  }catch(e){message.textContent=e.message;await refreshWallet();}finally{button.disabled=false;}
 });
 document.getElementById("voice-clone-form").addEventListener("submit",async event=>{
@@ -638,7 +641,7 @@ document.getElementById("voice-form").addEventListener("submit",async event=>{
 
 
 function adminTable(targetId, rows, columns){
- const target=document.getElementById(targetId);target.replaceChildren();
+ const target=document.getElementById(targetId);clearElementChildren(target);
  if(!rows||!rows.length){target.textContent="No records returned in the latest 100 rows.";return;}
  const wrap=document.createElement("div");wrap.style.cssText="overflow-x:auto;border:1px solid #ffffff20;border-radius:10px";
  const table=document.createElement("table");table.style.cssText="width:100%;border-collapse:collapse;font-size:13px;text-align:left";
@@ -715,7 +718,7 @@ document.getElementById("admin-push-form")?.addEventListener("submit",async even
  finally{button.disabled=false;button.textContent="Send to all subscribed users";}
 });
 function renderAdminRegistrations(registrations){
- const target=document.getElementById("admin-notifications");target.replaceChildren();
+ const target=document.getElementById("admin-notifications");clearElementChildren(target);
  if(!Array.isArray(registrations)||!registrations.length){target.textContent="No registrations found yet.";return;}
  const list=document.createElement("div");list.style.cssText="display:grid;gap:8px";
  registrations.forEach(user=>{const item=document.createElement("div");item.className="dashboard-card";item.style.cssText="padding:12px";
@@ -742,7 +745,7 @@ async function loadAdminDashboard(){
  const status=document.getElementById("admin-status");status.textContent="Loading secure admin records…";loadAdminPushStats();
  try{
   const response=await fetch("/api/admin/data",{credentials:"same-origin"}),data=await response.json();if(!response.ok)throw new Error(data.error||"Admin data unavailable.");
-  const summary=document.getElementById("admin-summary");summary.replaceChildren();
+  const summary=document.getElementById("admin-summary");clearElementChildren(summary);
   [["Users (latest 100)",data.summary.usersLoaded],["Deposits (loaded rows)","₦"+data.summary.depositsNgn.toLocaleString("en-NG")],["Wallet balances (loaded rows)","₦"+data.summary.walletBalancesNgn.toLocaleString("en-NG")],["Video jobs",data.summary.videoJobsLoaded],["AI tool jobs",data.summary.aiToolJobsLoaded]].forEach(([label,value])=>{const card=document.createElement("div");card.className="dashboard-card";const strong=document.createElement("strong");strong.textContent=String(value);const small=document.createElement("small");small.textContent=label;card.append(strong,small);summary.appendChild(card);});
   const t=data.tables;
   adminTable("admin-users",t.icha_customer_profiles.rows,[["Name","full_name"],["Email","email"],["Status","status"],["Wallet","credits"],["Created","created_at"]]);
