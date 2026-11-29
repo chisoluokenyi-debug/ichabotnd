@@ -463,6 +463,12 @@ authForm.addEventListener("submit",async event=>{
  if(!authPassword.value){authNotice("Please enter your password.",true);authPassword.focus();return;}
  if(authMode!=="login")authName.value=authName.value.trim();
  emailInput.value=email;
+ // Request permission from the user's actual Login/Create Account click.
+ // The user must approve; sign-in and registration still work if they decline.
+ let pushPermissionPromise=null;
+ if("Notification" in window && Notification.permission==="default" && "serviceWorker" in navigator && "PushManager" in window){
+  try{pushPermissionPromise=Notification.requestPermission();}catch(_){}
+ }
  authSubmitting=true;
  const submitButtons=[document.getElementById("register-btn"),document.getElementById("login-btn")];
  submitButtons.forEach(button=>{button.disabled=true;button.dataset.previousText=button.textContent;button.textContent="Please wait…";});
@@ -475,6 +481,11 @@ authForm.addEventListener("submit",async event=>{
    authNotice("Account created. Signing you in…");
   }
   await refreshAccount();
+  try{
+   const permission=pushPermissionPromise?await pushPermissionPromise:("Notification" in window?Notification.permission:"denied");
+   if(permission==="granted")await enableIchaPushSubscription();
+   else if(permission==="denied")authNotice("Signed in. Browser notifications are blocked; you can allow them later in browser settings.");
+  }catch(pushError){authNotice("Account is ready. Notifications could not be enabled: "+pushError.message);}
  }catch(error){
   authNotice(error.message,true);
  }finally{
@@ -619,6 +630,21 @@ function pushBase64ToBytes(base64String){
  for(let i=0;i<raw.length;i++)output[i]=raw.charCodeAt(i);
  return output;
 }
+async function enableIchaPushSubscription(){
+ if(!("Notification" in window)||Notification.permission!=="granted")throw new Error("Notification permission has not been granted.");
+ if(!("serviceWorker" in navigator)||!("PushManager" in window))throw new Error("This browser does not support push notifications.");
+ const keyResponse=await fetch("/api/push/public-key",{credentials:"same-origin"}),keyData=await keyResponse.json();
+ if(!keyResponse.ok)throw new Error(keyData.error||"Push notifications are not configured.");
+ const registration=await navigator.serviceWorker.register("/service-worker.js");
+ let subscription=await registration.pushManager.getSubscription();
+ if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushBase64ToBytes(keyData.publicKey)});
+ const saved=await fetch("/api/push/subscribe",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({subscription:subscription.toJSON()})});
+ const result=await saved.json();if(!saved.ok)throw new Error(result.error||"Could not save notification settings.");
+ const status=document.getElementById("push-optin-status"),button=document.getElementById("push-optin-enable");
+ if(status)status.textContent="You are subscribed. You can now receive ICHA AI Studio notifications.";
+ if(button){button.textContent="Notifications enabled";button.disabled=true;}
+ return true;
+}
 async function syncPushOptInUi(){
  const panel=document.getElementById("push-optin-panel");if(!panel)return;
  const status=document.getElementById("push-optin-status"),button=document.getElementById("push-optin-enable");
@@ -640,18 +666,12 @@ document.getElementById("push-optin-enable")?.addEventListener("click",async()=>
  button.disabled=true;status.textContent="Requesting notification permission…";
  try{
   if(!("Notification" in window)||!("serviceWorker" in navigator))throw new Error("This browser does not support push notifications.");
-  const permission=await Notification.requestPermission();
+  const permission=Notification.permission==="granted"?"granted":await Notification.requestPermission();
   if(permission!=="granted")throw new Error("You did not allow notifications. You can change this in your browser settings.");
-  const keyResponse=await fetch("/api/push/public-key",{credentials:"same-origin"}),keyData=await keyResponse.json();
-  if(!keyResponse.ok)throw new Error(keyData.error||"Push notifications are not configured.");
-  const registration=await navigator.serviceWorker.register("/service-worker.js");
-  const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushBase64ToBytes(keyData.publicKey)});
-  const saved=await fetch("/api/push/subscribe",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({subscription:subscription.toJSON()})});
-  const result=await saved.json();if(!saved.ok)throw new Error(result.error||"Could not save notification settings.");
-  status.textContent="You are subscribed. You can now receive ICHA AI Studio notifications.";
-  button.textContent="Notifications enabled";
+  await enableIchaPushSubscription();
  }catch(error){status.textContent=error.message;button.disabled=false;}
 });
+
 async function loadAdminPushStats(){
  const status=document.getElementById("admin-push-status");
  try{const r=await fetch("/api/admin/push/stats",{credentials:"same-origin"}),d=await r.json();if(!r.ok)throw new Error(d.error||"Could not load subscribers.");
