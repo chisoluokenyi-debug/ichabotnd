@@ -181,7 +181,7 @@ app.get("/auth/facebook",(req,res)=>{
  req.session.save(err=>{
   if(err)return res.status(500).send("Could not start Facebook Login.");
   const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
-  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_metadata,pages_manage_engagement,read_page_mailboxes"});
+  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_read_engagement,pages_read_user_content,pages_manage_metadata,pages_manage_engagement,read_page_mailboxes"});
   res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
  });
 });
@@ -201,7 +201,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  if(!userToken)throw new Error("Meta did not return a long-lived user access token. Please try Facebook Login again.");
  const permissionResponse=await axios.get(GRAPH_BASE+"/me/permissions",{params:{access_token:userToken},timeout:15000});
  const granted=new Set((permissionResponse.data.data||[]).filter(p=>p.status==="granted").map(p=>String(p.permission)));
- const requiredPermissions=["pages_read_engagement","pages_read_user_content","pages_manage_engagement","pages_manage_metadata","read_page_mailboxes"];
+ const requiredPermissions=["pages_messaging","pages_read_engagement","pages_read_user_content","pages_manage_engagement","pages_manage_metadata","read_page_mailboxes"];
  const missingPermissions=requiredPermissions.filter(p=>!granted.has(p));
  if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant all permissions required for comment private replies. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve every requested permission.");
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
