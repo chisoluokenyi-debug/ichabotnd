@@ -170,15 +170,22 @@ async function requireAccount(req) {
 }
 
 async function ensureTrialDeviceTable() {
-  const required = ["APPWRITE_DATABASE_ID", "APPWRITE_API_KEY", "APPWRITE_PROJECT_ID"];
-  if (required.some((name) => !process.env[name])) return false;
+  const required = ["APPWRITE_ENDPOINT", "APPWRITE_DATABASE_ID", "APPWRITE_API_KEY", "APPWRITE_PROJECT_ID"];
+  if (required.some((name) => !process.env[name])) {
+    console.error("Trial device table setup skipped: required Appwrite configuration is missing.");
+    return false;
+  }
   const db = encodeURIComponent(process.env.APPWRITE_DATABASE_ID);
   const headers = { "X-Appwrite-Project": process.env.APPWRITE_PROJECT_ID, "X-Appwrite-Key": process.env.APPWRITE_API_KEY, "Content-Type": "application/json" };
-  const base = appwriteBase() + "/tablesdb/" + db + "/tables/" + DEVICE_TABLE_ID;
+  const tableUrl = appwriteBase() + "/tablesdb/" + db + "/tables/" + DEVICE_TABLE_ID;
   try {
-    const existing = await fetch(base, { headers, signal: AbortSignal.timeout(10000) });
+    const existing = await fetch(tableUrl, { headers, signal: AbortSignal.timeout(10000) });
     if (existing.ok) return true;
-    if (existing.status !== 404) return false;
+    if (existing.status !== 404) {
+      const detail = await existing.json().catch(() => ({}));
+      console.error("Trial device table lookup failed: HTTP " + existing.status + ", type=" + String(detail.type || "unknown").slice(0, 80) + ", message=" + String(detail.message || "").slice(0, 180));
+      return false;
+    }
     const created = await fetch(appwriteBase() + "/tablesdb/" + db + "/tables", {
       method: "POST", headers, signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
@@ -186,17 +193,21 @@ async function ensureTrialDeviceTable() {
         columns: [
           { key: "device_hash", type: "string", size: 64, required: true },
           { key: "first_user_id", type: "string", size: 36, required: true },
-          { key: "account_count", type: "integer", required: true, default: 1 },
+          // Required columns must not also declare defaults in Appwrite TablesDB.
+          { key: "account_count", type: "integer", required: true },
           { key: "first_seen", type: "datetime", required: true },
           { key: "last_seen", type: "datetime", required: true },
-          { key: "reused", type: "boolean", required: true, default: false }
+          { key: "reused", type: "boolean", required: true }
         ],
         indexes: [{ key: "unique_device_hash", type: "unique", attributes: ["device_hash"] }]
       })
     });
-    return created.ok || created.status === 409;
+    if (created.ok || created.status === 409) return true;
+    const detail = await created.json().catch(() => ({}));
+    console.error("Trial device table creation failed: HTTP " + created.status + ", type=" + String(detail.type || "unknown").slice(0, 80) + ", message=" + String(detail.message || "").slice(0, 180));
+    return false;
   } catch (error) {
-    console.error("Trial device table setup failed: " + (error && error.name === "TimeoutError" ? "timeout" : "network error"));
+    console.error("Trial device table setup failed: " + (error && error.name === "TimeoutError" ? "timeout" : String(error.message || "network error").slice(0, 180)));
     return false;
   }
 }
