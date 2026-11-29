@@ -127,7 +127,32 @@ async function processMessage(event,page){
   if(eventId)await finishEvent(eventId,true);
  }catch(e){if(eventId)await finishEvent(eventId,false);throw e;}
 }
-async function processComment(v,page){if(!pageReady(page)||!v||v.item!=="comment"||v.verb!=="add")return;const subscription=await subscriptionForPage(page.page_id);if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))return;const id=String(v.comment_id||v.id||"");if(!id||(v.from&&String(v.from.id)===page.page_id))return;const eventId="comment:"+page.page_id+":"+id;if(!(await claimEvent(eventId)))return;try{const settings=await getSettings(page.page_id);if(!settings||!settings.comment_enabled||!settings.comment_public_reply){await finishEvent(eventId,true);return;}const name=String(v.from?.name||"").trim();try{const message=personalizeMessage(settings.comment_public_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name});const result=await graphPost(page,id+"/comments",{message});console.log("Public comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});await finishEvent(eventId,true);}catch(e){console.error("Public comment reply failed:",e.response?.data||e.message);await finishEvent(eventId,false);}}catch(e){await finishEvent(eventId,false);throw e;}}
+async function processComment(v,page){
+ if(!pageReady(page)||!v||v.item!=="comment"||v.verb!=="add")return;
+ const subscription=await subscriptionForPage(page.page_id);
+ if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))return;
+ const id=String(v.comment_id||v.id||"");
+ if(!id||(v.from&&String(v.from.id)===page.page_id))return;
+ const eventId="comment:"+page.page_id+":"+id;
+ if(!(await claimEvent(eventId)))return;
+ try{
+  const settings=await getSettings(page.page_id);
+  if(!settings||!settings.comment_enabled||!settings.comment_public_reply){await finishEvent(eventId,true);return;}
+  const name=String(v.from?.name||"").trim();
+  const message=personalizeMessage(settings.comment_public_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name});
+  const result=await graphPost(page,id+"/comments",{message});
+  console.log("Public comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});
+  await finishEvent(eventId,true);
+ }catch(e){
+  const apiError=e.response?.data?.error||{};
+  const code=Number(apiError.code||0);
+  const permanent=code===10||code===190||code===200;
+  console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:apiError.code||null,subcode:apiError.error_subcode||null,message:apiError.message||e.message,willRetry:!permanent});
+  // Do not repeatedly retry events that Meta has definitively rejected for permissions,
+  // account restrictions, or invalid tokens. New comments will be processed after Meta access is restored.
+  await finishEvent(eventId,permanent);
+ }
+}
 async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed")try{await processComment(change.value,page);}catch(e){console.error("Comment event failed:",e.response?.data||e.message);}}}}
 app.get("/auth/facebook",(req,res)=>{
  if(!facebookLoginReady())return res.status(503).send("Facebook Login is not configured. Add META_APP_ID and META_APP_SECRET in Render Environment.");
