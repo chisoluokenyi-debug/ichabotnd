@@ -61,6 +61,12 @@ async function initDatabase(){
    // token against the exact Page before saving it; never log or expose the token.
    const verified=await axios.get(GRAPH_BASE+"/"+configured.id,{params:{fields:"id,name",access_token:configured.token},timeout:15000});
    if(String(verified.data?.id||"")!==String(configured.id))throw new Error("Render Page token did not verify against the configured Page ID.");
+   // Inspect the exact Render Page token without ever logging its value.
+   try{
+    const debug=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:configured.token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});
+    const info=debug.data?.data||{},grants=Array.isArray(info.scopes)?info.scopes:[],needed=["pages_messaging","pages_manage_engagement","pages_read_user_content"];
+    console.log("Page token permission diagnostic:",{pageId:configured.id,valid:info.is_valid===true,grantedPermissions:grants,missingPermissions:needed.filter(s=>!grants.includes(s))});
+   }catch(e){console.warn("Page token permission diagnostic unavailable:",e.response?.data?.error?.message||e.message);}
    await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
    // The owner explicitly manages this integration with a Page access token in Render.
    // Always synchronize that exact token into the encrypted database row at startup.
