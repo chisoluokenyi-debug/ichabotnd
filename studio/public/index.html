@@ -526,25 +526,49 @@ async function refreshVideoUsage(){
   else button.textContent="Generate my free video";
  }catch(e){status.textContent=e.message;button.disabled=true;}
 }
+let projectsRefreshInProgress=false;
 async function refreshProjects(){
- const list=document.getElementById("projects-list");list.textContent="Loading your projects…";
+ if(projectsRefreshInProgress)return;
+ projectsRefreshInProgress=true;
+ const list=document.getElementById("projects-list");
+ list.textContent="Loading your projects…";
  try{
-  const r=await fetch("/api/video/jobs",{credentials:"same-origin"}),d=await r.json();
+  const r=await fetch("/api/video/jobs",{credentials:"same-origin",cache:"no-store"});
+  const d=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(d.error||"Projects unavailable.");
-  while(list.firstChild)list.removeChild(list.firstChild);
-  if(!d.jobs.length){const p=document.createElement("p");p.textContent="No videos yet. Your generated projects will appear here.";list.appendChild(p);return;}
-  d.jobs.forEach(job=>{
-   const card=document.createElement("article");card.style.cssText="padding:14px;border:1px solid #ffffff22;border-radius:12px;background:#0b1220";
-   const prompt=document.createElement("p");prompt.textContent=job.prompt;prompt.style.margin="0 0 8px";
-   const state=document.createElement("p");state.textContent="Status: "+job.status;state.style.color="#9fe7d8";
+  const jobs=await Promise.all((Array.isArray(d.jobs)?d.jobs:[]).map(async job=>{
+   const currentStatus=String(job.status||"").toLowerCase();
+   if(!job.jobId||["succeeded","failed","canceled"].includes(currentStatus))return job;
+   try{
+    const statusResponse=await fetch("/api/video/jobs/"+encodeURIComponent(job.jobId),{credentials:"same-origin",cache:"no-store"});
+    const statusData=await statusResponse.json().catch(()=>({}));
+    if(statusResponse.ok)return {...job,status:statusData.status||job.status,outputUrl:statusData.outputUrl||job.outputUrl||"",error:statusData.error||job.error||""};
+   }catch(_){}
+   return job;
+  }));
+  list.replaceChildren();
+  if(!jobs.length){
+   const p=document.createElement("p");p.textContent="No videos yet. Your generated projects will appear here.";list.appendChild(p);return;
+  }
+  jobs.forEach(job=>{
+   const card=document.createElement("article");
+   card.style.cssText="padding:14px;border:1px solid #ffffff22;border-radius:12px;background:#0b1220";
+   const prompt=document.createElement("p");prompt.textContent=job.prompt||"Video generation";prompt.style.margin="0 0 8px";
+   const state=document.createElement("p");state.textContent="Status: "+(job.status||"unknown");state.style.color="#9fe7d8";
    card.append(prompt,state);
    if(job.outputUrl&&/^https:\/\//i.test(job.outputUrl)){
-    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.src=job.outputUrl;video.style.cssText="display:block;width:100%;max-width:620px;border-radius:10px;margin-top:10px";
+    const video=document.createElement("video");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=job.outputUrl;
+    video.style.cssText="display:block;width:100%;max-width:620px;border-radius:10px;margin-top:10px";
     card.appendChild(video);
-   }else if(job.error){const error=document.createElement("p");error.textContent=job.error;error.style.color="#ffb4b4";card.appendChild(error);}
+   }else if(job.error){
+    const error=document.createElement("p");error.textContent=job.error;error.style.color="#ffb4b4";card.appendChild(error);
+   }else if(!["succeeded","failed","canceled"].includes(String(job.status||"").toLowerCase())){
+    const pending=document.createElement("p");pending.textContent="Checking provider progress…";pending.style.color="#9aa7bd";card.appendChild(pending);
+   }
    list.appendChild(card);
   });
  }catch(e){list.textContent=e.message;}
+ finally{projectsRefreshInProgress=false;}
 }
 const videoImageInput=document.getElementById("video-image");
 const videoImagePreview=document.getElementById("video-image-preview");
