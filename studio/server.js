@@ -1054,9 +1054,15 @@ app.post("/api/push/subscribe", async (req, res) => {
     const rowId = crypto.createHash("sha256").update(String(current.account.$id) + "|" + endpoint).digest("hex").slice(0, 36);
     const url = pushWebUrl() + "/rows/" + encodeURIComponent(rowId);
     const data = { user_id: current.account.$id, endpoint, p256dh, auth, created_at: new Date().toISOString() };
-    let saved = await fetch(url, { method: "PUT", headers: usageHeaders(), body: JSON.stringify({ data }), signal: AbortSignal.timeout(12000) });
-    if (saved.status === 404) saved = await fetch(pushWebUrl() + "/rows", { method: "POST", headers: usageHeaders(), body: JSON.stringify({ rowId, data }), signal: AbortSignal.timeout(12000) });
-    if (saved.status === 409) saved = await fetch(url, { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ data }), signal: AbortSignal.timeout(12000) });
+    const existing = await fetch(url, { headers: usageHeaders(), signal: AbortSignal.timeout(10000) });
+    let saved;
+    if (existing.ok) {
+      saved = await fetch(url, { method: "PATCH", headers: usageHeaders(), body: JSON.stringify({ data }), signal: AbortSignal.timeout(12000) });
+    } else if (existing.status === 404) {
+      saved = await fetch(pushWebUrl() + "/rows", { method: "POST", headers: usageHeaders(), body: JSON.stringify({ rowId, data }), signal: AbortSignal.timeout(12000) });
+    } else {
+      return res.status(502).json({ error: "Could not check notification subscription storage." });
+    }
     if (!saved.ok) return res.status(502).json({ error: "Could not save this notification subscription." });
     return res.json({ ok: true, subscribed: true });
   } catch (_) { return res.status(503).json({ error: "Could not enable push notifications right now." }); }
