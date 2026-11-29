@@ -29,7 +29,7 @@ app.use((req, res, next) => {
   req.ichaDeviceToken = token;
   next();
 });
-app.use(express.json({ limit: "2mb", verify(req, _res, buffer) { if (req.originalUrl.startsWith("/api/paystack/webhook")) req.rawBody = Buffer.from(buffer); } }));
+app.use(express.json({ limit: "2mb", verify(req, _res, buffer) { if (req.originalUrl.startsWith("/api/paystack/webhook") || req.originalUrl.startsWith("/webhooks/facebook")) req.rawBody = Buffer.from(buffer); } }));
 app.use(express.static(path.join(__dirname, "public")));
 
 
@@ -1137,6 +1137,71 @@ app.get("/api/admin/registrations", async (req, res) => {
     }));
     return res.json({ registrations, generatedAt: new Date().toISOString() });
   } catch (_) { return res.status(503).json({ error: "Registration notifications are temporarily unavailable." }); }
+});
+
+
+const FACEBOOK_GRAPH_VERSION = String(process.env.FACEBOOK_GRAPH_API_VERSION || "v27.0").replace(/^v?/, "v");
+const facebookRepliedCommentIds = new Map();
+function verifyFacebookSignature(req) {
+  const appSecret = process.env.FACEBOOK_APP_SECRET;
+  const signature = String(req.headers["x-hub-signature-256"] || "");
+  if (!appSecret || !req.rawBody || !/^sha256=[a-f0-9]{64}$/i.test(signature)) return false;
+  const expected = "sha256=" + crypto.createHmac("sha256", appSecret).update(req.rawBody).digest("hex");
+  const suppliedBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  return suppliedBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
+app.get("/webhooks/facebook", (req, res) => {
+  const mode = String(req.query["hub.mode"] || "");
+  const token = String(req.query["hub.verify_token"] || "");
+  const challenge = String(req.query["hub.challenge"] || "");
+  if (mode === "subscribe" && process.env.FACEBOOK_VERIFY_TOKEN && token === process.env.FACEBOOK_VERIFY_TOKEN) {
+    return res.status(200).type("text/plain").send(challenge);
+  }
+  return res.sendStatus(403);
+});
+app.post("/webhooks/facebook", async (req, res) => {
+  if (!verifyFacebookSignature(req)) return res.sendStatus(401);
+  if (req.body?.object !== "page") return res.sendStatus(404);
+  // Acknowledge promptly; process supported comment events asynchronously.
+  res.sendStatus(200);
+  const pageToken = process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
+  const pageId = String(process.env.FACEBOOK_PAGE_ID || "");
+  if (!pageToken || !pageId) return;
+  const message = String(process.env.FACEBOOK_AUTO_REPLY_TEXT ||
+    "Thanks for your comment! We appreciate your support. Visit https://studio.tanphat.shop").trim().slice(0, 900);
+  const events = (Array.isArray(req.body.entry) ? req.body.entry : []).flatMap(entry =>
+    (Array.isArray(entry.changes) ? entry.changes : []).map(change => change.value || {})
+  );
+  for (const event of events) {
+    const commentId = String(event.comment_id || event.id || "");
+    const senderId = String(event.from?.id || "");
+    if (event.item !== "comment" || event.verb !== "add" || !commentId || senderId === pageId) continue;
+    if (facebookRepliedCommentIds.has(commentId)) continue;
+    facebookRepliedCommentIds.set(commentId, Date.now());
+    // Bound memory usage and avoid duplicate replies during webhook retries.
+    if (facebookRepliedCommentIds.size > 5000) {
+      const oldest = facebookRepliedCommentIds.keys().next().value;
+      facebookRepliedCommentIds.delete(oldest);
+    }
+    try {
+      const endpoint = "https://graph.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/" + encodeURIComponent(commentId) + "/comments";
+      const reply = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ message, access_token: pageToken }),
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!reply.ok) {
+        facebookRepliedCommentIds.delete(commentId);
+        const details = await reply.json().catch(() => ({}));
+        console.error("Facebook comment reply failed: HTTP " + reply.status + ", code=" + String(details.error?.code || "unknown"));
+      }
+    } catch (_) {
+      facebookRepliedCommentIds.delete(commentId);
+      console.error("Facebook comment reply failed: network error.");
+    }
+  }
 });
 
 app.get("/api/health", (_req, res) => {
