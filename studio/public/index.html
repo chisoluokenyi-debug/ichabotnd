@@ -531,7 +531,7 @@ async function refreshProjects(){
  try{
   const r=await fetch("/api/video/jobs",{credentials:"same-origin"}),d=await r.json();
   if(!r.ok)throw new Error(d.error||"Projects unavailable.");
-  list.replaceChildren();
+  while(list.firstChild)list.removeChild(list.firstChild);
   if(!d.jobs.length){const p=document.createElement("p");p.textContent="No videos yet. Your generated projects will appear here.";list.appendChild(p);return;}
   d.jobs.forEach(job=>{
    const card=document.createElement("article");card.style.cssText="padding:14px;border:1px solid #ffffff22;border-radius:12px;background:#0b1220";
