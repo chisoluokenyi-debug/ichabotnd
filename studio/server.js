@@ -751,11 +751,14 @@ app.post("/api/voice/generate", async (req, res) => {
     if (!current) return res.status(401).json({ error: "Please sign in before generating speech." });
     const text = String(req.body?.text || "").trim();
     const language = String(req.body?.language || "auto").toLowerCase();
+    const gender = String(req.body?.gender || "female").toLowerCase();
     if (!text || text.length > 5000) return res.status(400).json({ error: "Enter text containing 1 to 5,000 characters." });
+    if (!["male", "female"].includes(gender)) return res.status(400).json({ error: "Choose a male or female voice." });
     const allowedLanguages = new Set(["auto", "en", "ha", "yo", "ig", "fr", "ar", "es"]);
     if (!allowedLanguages.has(language)) return res.status(400).json({ error: "Please select a supported language." });
     if (language === "ig") return res.status(422).json({ error: "Igbo speech is not currently confirmed by this voice provider. Please use Auto or another supported language." });
-    if (!process.env.ELEVENLABS_API_KEY || !process.env.ELEVENLABS_DEFAULT_VOICE_ID) return res.status(503).json({ error: "Voice generation needs an ElevenLabs API key and a configured default voice ID. No charge has been made." });
+    const selectedVoiceId = gender === "male" ? process.env.ELEVENLABS_MALE_VOICE_ID : process.env.ELEVENLABS_FEMALE_VOICE_ID;
+    if (!process.env.ELEVENLABS_API_KEY || !selectedVoiceId) return res.status(503).json({ error: "This voice option is not configured yet. The administrator must add the matching ElevenLabs male/female voice ID. No charge has been made." });
     if (!await ensureUsageLedgerTables()) return res.status(503).json({ error: "Secure usage billing is not ready." });
     const amountNgn = Math.ceil(text.length * VOICE_PER_1000_CHARS_PRICE_NGN / 1000);
     jobId = "vox_" + crypto.randomBytes(16).toString("hex");
@@ -764,7 +767,7 @@ app.post("/api/voice/generate", async (req, res) => {
     if (language !== "auto") body.language_code = language;
     let providerResponse;
     try {
-      providerResponse = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(process.env.ELEVENLABS_DEFAULT_VOICE_ID) + "?output_format=mp3_44100_128", {
+      providerResponse = await fetch("https://api.elevenlabs.io/v1/text-to-speech/" + encodeURIComponent(selectedVoiceId) + "?output_format=mp3_44100_128", {
         method: "POST", headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY, "Content-Type": "application/json", Accept: "audio/mpeg" },
         body: JSON.stringify(body), signal: AbortSignal.timeout(90000)
       });
