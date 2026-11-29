@@ -62,9 +62,10 @@ async function initDatabase(){
    const verified=await axios.get(GRAPH_BASE+"/"+configured.id,{params:{fields:"id,name",access_token:configured.token},timeout:15000});
    if(String(verified.data?.id||"")!==String(configured.id))throw new Error("Render Page token did not verify against the configured Page ID.");
    await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
-   const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,active=TRUE,updated_at=NOW() RETURNING page_id`,[configured.id,String(verified.data.name||configured.name),encryptToken(configured.token)]);
+   const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO NOTHING RETURNING page_id`,[configured.id,String(verified.data.name||configured.name),encryptToken(configured.token)]);
    await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[configured.id]);
-   if(saved.rowCount)console.log("Verified Render Page token and synchronized it to the active database Page:",configured.id);
+   if(saved.rowCount)console.log("Verified Render Page token and initialized the database Page credential:",configured.id);
+   else console.log("Verified Render Page token; preserved the existing database Page credential (including any refreshed OAuth permissions):",configured.id);
    console.log("Subscribed IchaBot to Page webhooks:",configured.id);
   }catch(e){console.error("Could not verify or connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
  }
