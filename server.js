@@ -21,7 +21,7 @@ if(SESSION_SECRET.length<32)throw new Error("SESSION_SECRET must be at least 32 
 if(!APP_SECRET)console.warn("META_APP_SECRET is not configured.");
 if(!VERIFY_TOKEN)console.warn("META_WEBHOOK_VERIFY_TOKEN is not configured.");
 if(!ADMIN_PASSWORD)console.warn("ADMIN_PASSWORD is not configured; dashboard login will remain locked.");
-if(!configuredPageCredentials().length)console.warn("No Page credentials found in Render Environment; add PAGE_ID and PAGE_ACCESS_TOKEN in Render Environment.");
+if(!LEGACY_PAGE_ID)console.warn("PAGE_ID is missing from Render Environment; Facebook Page connection is unavailable.");
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_SSL==="true"?{rejectUnauthorized:false}:undefined});
 function personalizeMessage(message,names={}){const first=String(names.first_name||"").trim(),middle=String(names.middle_name||"").trim(),last=String(names.last_name||"").trim(),full=String(names.full_name||[first,middle,last].filter(Boolean).join(" ")).trim();return String(message||"").replace(/\{\s*(first_name|middle_name|last_name|full_name)\s*\}/gi,(_,key)=>({first_name:first,middle_name:middle,last_name:last,full_name:full}[key.toLowerCase()]||""));}
 pool.on("error",e=>console.error("Database error:",e.message));
@@ -57,6 +57,7 @@ async function initDatabase(){
  await pool.query(`ALTER TABLE facebook_pages ADD COLUMN IF NOT EXISTS owner_user_id BIGINT REFERENCES ichabot_users(id) ON DELETE CASCADE`);
  await pool.query(`CREATE TABLE IF NOT EXISTS settings(page_id TEXT PRIMARY KEY,welcome_enabled BOOLEAN NOT NULL DEFAULT TRUE,welcome_message TEXT NOT NULL DEFAULT 'Hello! Thanks for messaging us. How can we help you today?',default_enabled BOOLEAN NOT NULL DEFAULT TRUE,default_reply TEXT NOT NULL DEFAULT 'Thanks for your message. We will get back to you shortly.',default_reply_mode TEXT NOT NULL DEFAULT 'always',comment_enabled BOOLEAN NOT NULL DEFAULT TRUE,comment_reply TEXT NOT NULL DEFAULT 'Thanks for your comment!',updated_at TIMESTAMPTZ DEFAULT NOW())`);
  for(const configured of configuredPageCredentials()){
+  if(!configured.token){console.log("Waiting for the owner to connect the Facebook Page through Facebook Login:",configured.id);continue;}
   try{
    // Render is the configured source of truth for this Page. Validate the supplied
    // token against the exact Page before saving it; never log or expose the token.
