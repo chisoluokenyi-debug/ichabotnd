@@ -34,7 +34,7 @@ app.use(express.static(path.join(__dirname,"public")));
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const requireAdmin=(req,res,next)=>req.session.adminAuthenticated?next():res.status(401).json({error:"Please sign in to the IchaBot dashboard."});
 const requirePlatformAdmin=(req,res,next)=>req.session.platformAdminAuthenticated?next():res.status(401).json({error:"Platform administrator sign-in required."});
-const facebookLoginReady=()=>false; // Owner-only mode: customer Facebook OAuth is disabled.
+const facebookLoginReady=()=>Boolean(META_APP_ID&&APP_SECRET&&APP_BASE_URL&&configuredPageCredentials().length); // Facebook Login is available only for Meta app roles in Development Mode; database owner lock restricts the bot to its first owner.
 const tokenKey=()=>crypto.createHash("sha256").update("ichabot-facebook-pages:"+SESSION_SECRET).digest();
 function encryptToken(token){const iv=crypto.randomBytes(12),c=crypto.createCipheriv("aes-256-gcm",tokenKey(),iv),data=Buffer.concat([c.update(String(token),"utf8"),c.final()]);return [iv.toString("base64"),c.getAuthTag().toString("base64"),data.toString("base64")].join(".");}
 function decryptToken(value){const [iv,tag,data]=String(value||"").split(".");if(!iv||!tag||!data)throw new Error("Stored Page token is invalid.");const d=crypto.createDecipheriv("aes-256-gcm",tokenKey(),Buffer.from(iv,"base64"));d.setAuthTag(Buffer.from(tag,"base64"));return Buffer.concat([d.update(Buffer.from(data,"base64")),d.final()]).toString("utf8");}
@@ -49,6 +49,7 @@ const pageReady=p=>Boolean(p&&p.page_id&&p.accessToken);
 async function graphPost(page,endpoint,data){const r=await axios.post(GRAPH_BASE+"/"+endpoint,data,{params:{access_token:page.accessToken},timeout:20000});return r.data;}
 async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_users(id BIGSERIAL PRIMARY KEY,facebook_id TEXT UNIQUE NOT NULL,display_name TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
+ await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_owner(singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton=TRUE),facebook_id TEXT UNIQUE NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS paid_until TIMESTAMPTZ`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS lifetime_access BOOLEAN NOT NULL DEFAULT FALSE`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS paywall_notified_at TIMESTAMPTZ`);
@@ -192,7 +193,6 @@ app.get("/auth/facebook",(req,res)=>{
  });
 });
 app.get("/auth/facebook/callback",(req,res)=>res.status(403).send("Facebook customer connections are disabled. This bot is for its owner's Page only."));
-/* LEGACY_OAUTH_CALLBACK_DISABLED
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
  const expected=String(req.session.facebookOAuthState||"");
@@ -214,13 +214,16 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant all permissions required for comment private replies. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve every requested permission.");
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
  const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
+ const ownerLock=await pool.query(`INSERT INTO ichabot_owner(singleton,facebook_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING RETURNING facebook_id`,[facebookId]);
+ const ownerRecord=await pool.query("SELECT facebook_id FROM ichabot_owner WHERE singleton=TRUE");
+ if(!ownerRecord.rowCount||String(ownerRecord.rows[0].facebook_id)!==facebookId)return res.status(403).send("This IchaBot is already linked to its owner Facebook account. Other Facebook accounts are not allowed.");
  const user=await pool.query(`INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id`,[facebookId,String(profile.data.name||"Facebook user")]);
  const pageList=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:20000});
- let connected=0;for(const item of pageList.data.data||[]){if(!item.id||!item.access_token)continue;const tasks=Array.isArray(item.tasks)?item.tasks:[];const canModerate=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canModerate){console.warn("Facebook Page skipped for private comment replies: the logged-in Facebook user must have the MODERATE Page task.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
+ const configuredPageId=String(configuredPageCredentials()[0]?.id||"");if(!configuredPageId)return res.status(503).send("Set PAGE_ID in Render before connecting Facebook.");
+ let connected=0;for(const item of pageList.data.data||[]){if(!item.id||String(item.id)!==configuredPageId||!item.access_token)continue;const tasks=Array.isArray(item.tasks)?item.tasks:[];const canModerate=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canModerate){console.warn("Facebook Page skipped for private comment replies: the logged-in Facebook user must have the MODERATE Page task.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
  if(!connected)return res.status(400).send("Facebook login succeeded, but no eligible Page was returned. Make sure you have Page access and approve the requested Page permissions.");
  req.session.regenerate(err=>{if(err)return res.status(500).send("Could not start secure session.");req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;req.session.save(e=>e?res.status(500).send("Could not save your login session."):res.redirect("/"));});
 }));
-*/
 
 app.post("/api/login",(req,res)=>{
  if(!ADMIN_PASSWORD)return res.status(503).json({error:"ADMIN_PASSWORD must be added to Render Environment before sign-in."});
