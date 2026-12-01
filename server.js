@@ -142,45 +142,45 @@ async function processComment(v,page){
  if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))return;
  const id=String(v.comment_id||v.id||"");
  if(!id||(v.from&&String(v.from.id)===page.page_id))return;
- const eventId="comment:"+page.page_id+":"+id;
- if(!(await claimEvent(eventId)))return;
  try{
   const settings=await getSettings(page.page_id);
-  if(!settings||!settings.comment_enabled){await finishEvent(eventId,true);return;}
+  if(!settings||!settings.comment_enabled)return;
   const name=String(v.from?.name||"").trim();
-  const firstName=name.split(/\s+/)[0]||"";
+  const firstName=name.split(/\\s+/)[0]||"";
   const publicMessage=String(settings.comment_public_reply||"").trim();
   const privateMessage=String(settings.comment_private_reply||"").trim();
-  let publicSent=false,privateSent=false;
-  // Public reply and private Messenger reply are independent actions. A failure in
-  // one must not prevent IchaBot from attempting the other.
+  // Track public and private actions independently. A failed private send can
+  // be retried without posting the public comment reply a second time.
   if(publicMessage){
-   try{
-    const result=await graphPost(page,id+"/comments",{message:personalizeMessage(publicMessage,{first_name:firstName,full_name:name})});
-    publicSent=true;
-    console.log("Public Facebook comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});
-   }catch(e){
-    const x=e.response?.data?.error||{};
-    console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
+   const publicEventId="comment-public:"+page.page_id+":"+id;
+   if(await claimEvent(publicEventId)){
+    try{
+     const result=await graphPost(page,id+"/comments",{message:personalizeMessage(publicMessage,{first_name:firstName,full_name:name})});
+     console.log("Public Facebook comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});
+     await finishEvent(publicEventId,true);
+    }catch(e){
+     const x=e.response?.data?.error||{};
+     console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
+     await finishEvent(publicEventId,false);
+    }
    }
   }
   if(privateMessage){
-   try{
-    const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
-    privateSent=true;
-    console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null});
-   }catch(e){
-    const x=e.response?.data?.error||{};
-    console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,message:x.message||e.message});
+   const privateEventId="comment-private:"+page.page_id+":"+id;
+   if(await claimEvent(privateEventId)){
+    try{
+     const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
+     console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null});
+     await finishEvent(privateEventId,true);
+    }catch(e){
+     const x=e.response?.data?.error||{};
+     console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,message:x.message||e.message});
+     await finishEvent(privateEventId,false);
+    }
    }
   }
-  // Store the event as processed after both attempts to avoid duplicate public replies
-  // when Meta retries the same webhook. New comments will be handled normally.
-  console.log("Comment automation completed:",{pageId:page.page_id,commentId:id,publicSent,privateSent});
-  await finishEvent(eventId,true);
  }catch(e){
   console.error("Comment automation failed:",{pageId:page.page_id,commentId:id,message:e.message});
-  await finishEvent(eventId,false);
  }
 }
 app.get("/auth/facebook",(req,res)=>{
