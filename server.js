@@ -192,7 +192,6 @@ app.get("/auth/facebook",(req,res)=>{
   res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
  });
 });
-app.get("/auth/facebook/callback",(req,res)=>res.status(403).send("Facebook customer connections are disabled. This bot is for its owner's Page only."));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
  const expected=String(req.session.facebookOAuthState||"");
