@@ -4,7 +4,7 @@ const app=express(),PORT=process.env.PORT||3000;
 const GRAPH_VERSION=(process.env.META_GRAPH_VERSION||"v25.0").replace(/^\/?/,"v").replace(/^vv/,"v"),GRAPH_BASE="https://graph.facebook.com/"+GRAPH_VERSION;
 const LEGACY_PAGE_ID=String(process.env.PAGE_ID||"").trim(),LEGACY_PAGE_TOKEN=String(process.env.PAGE_ACCESS_TOKEN||"").trim(),LEGACY_PAGE_NAME=String(process.env.PAGE_NAME||"Connected Facebook Page").trim();
 function configuredPageCredentials(){
- if(LEGACY_PAGE_ID&&LEGACY_PAGE_TOKEN)return [{id:LEGACY_PAGE_ID,token:LEGACY_PAGE_TOKEN,name:LEGACY_PAGE_NAME}];
+ if(LEGACY_PAGE_ID)return [{id:LEGACY_PAGE_ID,token:LEGACY_PAGE_TOKEN,name:LEGACY_PAGE_NAME}];
  const keys=Object.keys(process.env).filter(k=>/^PAGE_\d+_ID$/.test(k)).sort((a,b)=>Number(a.match(/^PAGE_(\d+)_ID$/)[1])-Number(b.match(/^PAGE_(\d+)_ID$/)[1]));
  for(const key of keys){
   const n=key.match(/^PAGE_(\d+)_ID$/)[1],id=String(process.env[key]||'').trim(),token=String(process.env['PAGE_'+n+'_ACCESS_TOKEN']||'').trim(),name=String(process.env['PAGE_'+n+'_NAME']||'Connected Facebook Page').trim();
@@ -34,7 +34,7 @@ app.use(express.static(path.join(__dirname,"public")));
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const requireAdmin=(req,res,next)=>req.session.adminAuthenticated?next():res.status(401).json({error:"Please sign in to the IchaBot dashboard."});
 const requirePlatformAdmin=(req,res,next)=>req.session.platformAdminAuthenticated?next():res.status(401).json({error:"Platform administrator sign-in required."});
-const facebookLoginReady=()=>Boolean(META_APP_ID&&APP_SECRET&&APP_BASE_URL&&configuredPageCredentials().length); // Facebook Login is available only for Meta app roles in Development Mode; database owner lock restricts the bot to its first owner.
+const facebookLoginReady=()=>Boolean(META_APP_ID&&APP_SECRET&&APP_BASE_URL&&LEGACY_PAGE_ID); // Facebook Login is available only for Meta app roles in Development Mode; database owner lock restricts the bot to its first owner.
 const tokenKey=()=>crypto.createHash("sha256").update("ichabot-facebook-pages:"+SESSION_SECRET).digest();
 function encryptToken(token){const iv=crypto.randomBytes(12),c=crypto.createCipheriv("aes-256-gcm",tokenKey(),iv),data=Buffer.concat([c.update(String(token),"utf8"),c.final()]);return [iv.toString("base64"),c.getAuthTag().toString("base64"),data.toString("base64")].join(".");}
 function decryptToken(value){const [iv,tag,data]=String(value||"").split(".");if(!iv||!tag||!data)throw new Error("Stored Page token is invalid.");const d=crypto.createDecipheriv("aes-256-gcm",tokenKey(),Buffer.from(iv,"base64"));d.setAuthTag(Buffer.from(tag,"base64"));return Buffer.concat([d.update(Buffer.from(data,"base64")),d.final()]).toString("utf8");}
