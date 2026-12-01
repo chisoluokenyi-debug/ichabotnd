@@ -146,31 +146,41 @@ async function processComment(v,page){
  if(!(await claimEvent(eventId)))return;
  try{
   const settings=await getSettings(page.page_id);
-  if(!settings||!settings.comment_enabled||!settings.comment_private_reply){await finishEvent(eventId,true);return;}
-  // Meta exposes whether this exact comment can receive a private reply.
-  // Check it before posting so deleted, inaccessible, or ineligible comments are diagnosed.
-  const commentCheck=await axios.get(GRAPH_BASE+"/"+id,{params:{fields:"id,can_reply_privately",access_token:page.accessToken},timeout:15000});
-  if(commentCheck.data?.can_reply_privately===false){
-   console.warn("Private comment reply unavailable for this comment:",{pageId:page.page_id,commentId:id,reason:"Meta reports can_reply_privately=false"});
-   await finishEvent(eventId,true);return;
-  }
+  if(!settings||!settings.comment_enabled){await finishEvent(eventId,true);return;}
   const name=String(v.from?.name||"").trim();
-  const message=personalizeMessage(settings.comment_private_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name});
-  // Send a private Messenger message to this comment's author, never a public comment.
-  const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:message}});
-  console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null});
+  const firstName=name.split(/\s+/)[0]||"";
+  const publicMessage=String(settings.comment_public_reply||"").trim();
+  const privateMessage=String(settings.comment_private_reply||"").trim();
+  let publicSent=false,privateSent=false;
+  // Public reply and private Messenger reply are independent actions. A failure in
+  // one must not prevent IchaBot from attempting the other.
+  if(publicMessage){
+   try{
+    const result=await graphPost(page,id+"/comments",{message:personalizeMessage(publicMessage,{first_name:firstName,full_name:name})});
+    publicSent=true;
+    console.log("Public Facebook comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});
+   }catch(e){
+    const x=e.response?.data?.error||{};
+    console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
+   }
+  }
+  if(privateMessage){
+   try{
+    const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
+    privateSent=true;
+    console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null});
+   }catch(e){
+    const x=e.response?.data?.error||{};
+    console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,message:x.message||e.message});
+   }
+  }
+  // Store the event as processed after both attempts to avoid duplicate public replies
+  // when Meta retries the same webhook. New comments will be handled normally.
+  console.log("Comment automation completed:",{pageId:page.page_id,commentId:id,publicSent,privateSent});
   await finishEvent(eventId,true);
  }catch(e){
-  const apiError=e.response?.data?.error||{};
-  const code=Number(apiError.code||0);
-  // Graph API code 100/subcode 33 means the comment object is unavailable
-  // to this app/token; retrying the same webhook cannot repair that permission/access issue.
-  const subcode=Number(apiError.error_subcode||0);
-  const permanent=code===10||code===100||code===190||code===200;
-  console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:apiError.code||null,subcode:subcode||null,type:apiError.type||null,message:apiError.message||e.message,willRetry:!permanent});
-  // Do not repeatedly retry events that Meta has definitively rejected for permissions,
-  // account restrictions, or invalid tokens. New comments will be processed after Meta access is restored.
-  await finishEvent(eventId,permanent);
+  console.error("Comment automation failed:",{pageId:page.page_id,commentId:id,message:e.message});
+  await finishEvent(eventId,false);
  }
 }
 async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed")try{await processComment(change.value,page);}catch(e){console.error("Comment event failed:",e.response?.data||e.message);}}}}
@@ -181,7 +191,7 @@ app.get("/auth/facebook",(req,res)=>{
  req.session.save(err=>{
   if(err)return res.status(500).send("Could not start Facebook Login.");
   const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
-  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement"});
+  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,pages_manage_engagement"});
   res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
  });
 });
@@ -201,7 +211,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  if(!userToken)throw new Error("Meta did not return a long-lived user access token. Please try Facebook Login again.");
  const permissionResponse=await axios.get(GRAPH_BASE+"/me/permissions",{params:{access_token:userToken},timeout:15000});
  const granted=new Set((permissionResponse.data.data||[]).filter(p=>p.status==="granted").map(p=>String(p.permission)));
- const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata"];
+ const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement"];
  const missingPermissions=requiredPermissions.filter(p=>!granted.has(p));
  if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant all permissions required for comment private replies. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve every requested permission.");
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
@@ -241,7 +251,7 @@ app.get("/api/saved-messages",requireAdmin,asyncRoute(async(req,res)=>{const p=a
 app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const title=String(req.body.title||"").trim(),message=String(req.body.message||"").trim(),id=Number(req.body.id||0);if(!title||!message)return res.status(400).json({error:"Enter a title and message."});if(title.length>80||message.length>2000)return res.status(400).json({error:"Title or message is too long."});if(id>0){const r=await pool.query(`UPDATE saved_messages SET title=$1,message=$2,updated_at=NOW() WHERE id=$3 AND page_id=$4 RETURNING id,title,message,created_at,updated_at`,[title,message,id,p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});return res.json({success:true,message:"Saved message updated.",savedMessage:r.rows[0]});}const r=await pool.query(`INSERT INTO saved_messages(page_id,title,message) VALUES($1,$2,$3) RETURNING id,title,message,created_at,updated_at`,[p.page_id,title,message]);res.status(201).json({success:true,message:"Saved message created.",savedMessage:r.rows[0]});}));
 app.delete("/api/saved-messages/:id",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query("DELETE FROM saved_messages WHERE id=$1 AND page_id=$2 RETURNING id",[Number(req.params.id),p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});res.json({success:true});}));
 app.get("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const s=await getSettings(p.page_id);res.json({...s,comment_reply:s.comment_private_reply});}));
-app.post("/api/settings",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),c=String(req.body.comment_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d,c].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query(`INSERT INTO settings(page_id,welcome_enabled,welcome_message,default_enabled,default_reply,default_reply_mode,comment_enabled,comment_private_reply,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NOW()) ON CONFLICT(page_id) DO UPDATE SET welcome_enabled=EXCLUDED.welcome_enabled,welcome_message=EXCLUDED.welcome_message,default_enabled=EXCLUDED.default_enabled,default_reply=EXCLUDED.default_reply,default_reply_mode=EXCLUDED.default_reply_mode,comment_enabled=EXCLUDED.comment_enabled,comment_private_reply=EXCLUDED.comment_private_reply,updated_at=NOW()`,[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,c]);res.json({success:true,message:"Private comment reply settings saved."});}));
+app.post("/api/settings",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),c=String(req.body.comment_reply||"").trim(),cp=String(req.body.comment_public_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d,c,cp].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query(`INSERT INTO settings(page_id,welcome_enabled,welcome_message,default_enabled,default_reply,default_reply_mode,comment_enabled,comment_private_reply,comment_public_reply,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT(page_id) DO UPDATE SET welcome_enabled=EXCLUDED.welcome_enabled,welcome_message=EXCLUDED.welcome_message,default_enabled=EXCLUDED.default_enabled,default_reply=EXCLUDED.default_reply,default_reply_mode=EXCLUDED.default_reply_mode,comment_enabled=EXCLUDED.comment_enabled,comment_private_reply=EXCLUDED.comment_private_reply,comment_public_reply=EXCLUDED.comment_public_reply,updated_at=NOW()`,[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,c,cp]);res.json({success:true,message:"Private comment reply settings saved."});}));
 function broadcastError(e){const x=e.response?.data?.error||{},code=Number(x.code||0),sub=Number(x.error_subcode||0);if(code===190&&sub===463)return "Facebook Page access token has expired. Reconnect this Page using Continue with Facebook to obtain a fresh token.";if(code===190)return "Facebook rejected the Page access token. Reconnect this Page using Continue with Facebook.";return String(x.error_user_msg||x.message||e.message||"Unknown Facebook delivery error").slice(0,1000);}
 async function sendBroadcast(job,page){const subscription=await subscriptionForPage(page.page_id);if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))return{sent:0,failed:0,eligible:0,errorMessage:"Customer reached the 2,000-subscriber free limit. Payment approval is required."};const r=await pool.query(`SELECT psid FROM contacts WHERE page_id=$1 AND last_interaction>NOW()-INTERVAL '24 hours' ORDER BY last_interaction DESC LIMIT 5000`,[page.page_id]);let sent=0,failed=0,firstError="";for(const row of r.rows){try{await sendMessage(page,row.psid,job.message);sent++;}catch(e){failed++;const detail=broadcastError(e);if(!firstError)firstError=detail;console.error("Broadcast delivery failed:",{pageId:page.page_id,code:e.response?.data?.error?.code||null,subcode:e.response?.data?.error?.error_subcode||null,message:detail});if(Number(e.response?.data?.error?.code||0)===190) {failed+=Math.max(0,r.rowCount-sent-failed);break;}}if(sent+failed<r.rowCount)await new Promise(resolve=>setTimeout(resolve,250));}return{sent,failed,eligible:r.rowCount,errorMessage:firstError};}
 app.post("/api/broadcasts",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!pageReady(p))return res.status(503).json({error:"Connect a Page first."});const message=String(req.body.message||"").trim();if(!message||message.length>2000)return res.status(400).json({error:"Enter a message up to 2,000 characters."});let at=null;if(req.body.scheduledAt){at=new Date(req.body.scheduledAt);if(Number.isNaN(at.getTime())||at.getTime()<=Date.now())return res.status(400).json({error:"Choose a valid future date and time."});}const status=at?"scheduled":"sending",created=await pool.query(`INSERT INTO broadcasts(page_id,message,scheduled_at,status,locked_at) VALUES($1,$2,$3,$4,CASE WHEN $4='sending' THEN NOW() ELSE NULL END) RETURNING *`,[p.page_id,message,at,status]),job=created.rows[0];if(at)return res.json({success:true,message:"Broadcast scheduled.",broadcast:job});try{const x=await sendBroadcast(job,p);const status=x.failed?(x.sent?"partial":"failed"):"completed";await pool.query(`UPDATE broadcasts SET status=$1,sent_count=$2,failed_count=$3,eligible_count=$4,error_message=$5,completed_at=NOW(),locked_at=NULL WHERE id=$6`,[status,x.sent,x.failed,x.eligible,x.errorMessage||null,job.id]);res.json({success:true,message:status==="failed"?"Broadcast failed.":status==="partial"?"Broadcast partially sent.":"Broadcast finished.",...x});}catch(e){await pool.query("UPDATE broadcasts SET status='failed',completed_at=NOW(),locked_at=NULL WHERE id=$1",[job.id]);throw e;}}));
