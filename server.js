@@ -143,12 +143,16 @@ async function processMessage(event,page){
    if(state.rows[0]?.first_message===true&&state.rows[0]?.welcome_claimed_at)return;
   }
   let reply="";
-  if(first)reply=settings.welcome_enabled?settings.welcome_message:"";
-  else if(settings.default_enabled&&settings.default_reply){
+  // Existing settings rows can contain empty reply text if the dashboard was saved blank.
+  // Keep enabled automatic replies working by falling back to the original safe defaults.
+  const welcomeText=String(settings.welcome_message||"").trim()||"Hello! Thanks for messaging us. How can we help you today?";
+  const defaultText=String(settings.default_reply||"").trim()||"Thanks for your message. We will get back to you shortly.";
+  if(first)reply=settings.welcome_enabled?welcomeText:"";
+  else if(settings.default_enabled&&defaultText){
    if(settings.default_reply_mode==="once"){
     const once=await pool.query(`UPDATE contacts SET default_reply_sent=TRUE WHERE page_id=$1 AND psid=$2 AND default_reply_sent=FALSE RETURNING psid`,[pageId,psid]);
-    if(once.rowCount)reply=settings.default_reply;
-   }else reply=settings.default_reply;
+    if(once.rowCount)reply=defaultText;
+   }else reply=defaultText;
   }
   console.log("Messenger reply decision:",{pageId,first,welcomeEnabled:settings.welcome_enabled,defaultEnabled:settings.default_enabled,defaultMode:settings.default_reply_mode,replySelected:!!reply,replyLength:reply.length});
   if(reply){try{const result=await sendMessage(page,psid,reply);console.log("Messenger reply sent:",{pageId,first,messageId:result?.message_id||null});}catch(e){console.error("Messenger reply send failed:",e.response?.data?.error||e.message);if(first)await pool.query(`UPDATE contacts SET welcome_claimed_at=NULL WHERE page_id=$1 AND psid=$2`,[pageId,psid]);else if(settings.default_reply_mode==="once")await pool.query(`UPDATE contacts SET default_reply_sent=FALSE WHERE page_id=$1 AND psid=$2`,[pageId,psid]);throw e;}}
