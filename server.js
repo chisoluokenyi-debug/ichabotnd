@@ -66,15 +66,12 @@ async function initDatabase(){
    // Inspect the exact Render Page token without ever logging its value.
    try{
     const debug=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:configured.token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});
-    const info=debug.data?.data||{},grants=Array.isArray(info.scopes)?info.scopes:[],needed=["pages_messaging","pages_manage_engagement","pages_read_user_content"];
+    const info=debug.data?.data||{},grants=Array.isArray(info.scopes)?info.scopes:[],needed=["pages_messaging","pages_manage_metadata"];
     console.log("Page token permission diagnostic:",{pageId:configured.id,valid:info.is_valid===true,grantedPermissions:grants,missingPermissions:needed.filter(s=>!grants.includes(s))});
    }catch(e){console.warn("Page token permission diagnostic unavailable:",e.response?.data?.error?.message||e.message);}
    await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
-   // The owner explicitly manages this integration with a Page access token in Render.
-   // Always synchronize that exact token into the encrypted database row at startup.
-   // Previously ON CONFLICT DO NOTHING kept an old database token forever, even after
-   // the Render environment token was replaced, causing auto-replies and comment replies
-   // to continue using stale permissions/credentials.
+   // Legacy token mode: synchronize the verified Page token into encrypted storage.
+   // Facebook Login mode skips this block when no legacy token is configured.
    const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,active=TRUE,updated_at=NOW() RETURNING page_id`,[configured.id,String(verified.data.name||configured.name),encryptToken(configured.token)]);
    await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[configured.id]);
    console.log("Verified and synchronized the Render Page access token into encrypted storage:",configured.id);
