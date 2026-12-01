@@ -34,12 +34,12 @@ app.use(express.static(path.join(__dirname,"public")));
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const requireAdmin=(req,res,next)=>req.session.adminAuthenticated?next():res.status(401).json({error:"Please sign in to the IchaBot dashboard."});
 const requirePlatformAdmin=(req,res,next)=>req.session.platformAdminAuthenticated?next():res.status(401).json({error:"Platform administrator sign-in required."});
-const facebookLoginReady=()=>Boolean(META_APP_ID&&APP_SECRET);
+const facebookLoginReady=()=>false; // Owner-only mode: customer Facebook OAuth is disabled.
 const tokenKey=()=>crypto.createHash("sha256").update("ichabot-facebook-pages:"+SESSION_SECRET).digest();
 function encryptToken(token){const iv=crypto.randomBytes(12),c=crypto.createCipheriv("aes-256-gcm",tokenKey(),iv),data=Buffer.concat([c.update(String(token),"utf8"),c.final()]);return [iv.toString("base64"),c.getAuthTag().toString("base64"),data.toString("base64")].join(".");}
 function decryptToken(value){const [iv,tag,data]=String(value||"").split(".");if(!iv||!tag||!data)throw new Error("Stored Page token is invalid.");const d=crypto.createDecipheriv("aes-256-gcm",tokenKey(),Buffer.from(iv,"base64"));d.setAuthTag(Buffer.from(tag,"base64"));return Buffer.concat([d.update(Buffer.from(data,"base64")),d.final()]).toString("utf8");}
-async function getPage(id){if(!id)return null;const r=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE page_id=$1 AND active=TRUE",[String(id)]);if(!r.rowCount)return null;return{page_id:r.rows[0].page_id,page_name:r.rows[0].page_name,accessToken:decryptToken(r.rows[0].access_token_encrypted)};}
-async function getPages(ownerUserId=null){const configuredIds=configuredPageCredentials().map(p=>p.id);return(await pool.query("SELECT page_id,page_name,created_at FROM facebook_pages WHERE active=TRUE AND (owner_user_id=$1 OR owner_user_id IS NULL OR page_id=ANY($2::text[])) ORDER BY created_at",[ownerUserId,configuredIds])).rows;}
+async function getPage(id){const configured=configuredPageCredentials()[0];if(!configured||!id||String(id)!==String(configured.id))return null;const r=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE page_id=$1 AND active=TRUE",[String(configured.id)]);if(!r.rowCount)return null;return{page_id:r.rows[0].page_id,page_name:r.rows[0].page_name,accessToken:decryptToken(r.rows[0].access_token_encrypted)};}
+async function getPages(ownerUserId=null){const configured=configuredPageCredentials()[0];if(!configured)return[];return(await pool.query("SELECT page_id,page_name,created_at FROM facebook_pages WHERE page_id=$1 AND active=TRUE ORDER BY created_at",[String(configured.id)])).rows;}
 async function subscriptionForUser(userId){if(!userId)return null;const r=await pool.query(`SELECT u.id,u.paid_until,u.lifetime_access,u.paywall_notified_at,COUNT(c.psid)::int AS subscribers FROM ichabot_users u LEFT JOIN facebook_pages p ON p.owner_user_id=u.id AND p.active=TRUE LEFT JOIN contacts c ON c.page_id=p.page_id WHERE u.id=$1 GROUP BY u.id`,[userId]);return r.rows[0]||null;}
 async function subscriptionForPage(pageId){const r=await pool.query(`SELECT u.id,u.paid_until,u.lifetime_access,u.paywall_notified_at,COUNT(c.psid)::int AS subscribers FROM facebook_pages p JOIN ichabot_users u ON u.id=p.owner_user_id LEFT JOIN facebook_pages allp ON allp.owner_user_id=u.id AND allp.active=TRUE LEFT JOIN contacts c ON c.page_id=allp.page_id WHERE p.page_id=$1 GROUP BY u.id`,[String(pageId)]);return r.rows[0]||null;}
 function premiumActive(sub){return !!(sub?.lifetime_access||(sub?.paid_until&&new Date(sub.paid_until).getTime()>Date.now()));}
@@ -181,7 +181,7 @@ async function processComment(v,page){
 }
 async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed")try{await processComment(change.value,page);}catch(e){console.error("Comment event failed:",e.response?.data||e.message);}}}}
 app.get("/auth/facebook",(req,res)=>{
- if(!facebookLoginReady())return res.status(503).send("Facebook Login is not configured. Add META_APP_ID and META_APP_SECRET in Render Environment.");
+ if(!facebookLoginReady())return res.status(403).send("Facebook customer connections are disabled. This bot is for its owner's Page only.");
  const state=crypto.randomBytes(32).toString("hex");
  req.session.facebookOAuthState=state;
  req.session.save(err=>{
@@ -191,6 +191,8 @@ app.get("/auth/facebook",(req,res)=>{
   res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
  });
 });
+app.get("/auth/facebook/callback",(req,res)=>res.status(403).send("Facebook customer connections are disabled. This bot is for its owner's Page only."));
+/* LEGACY_OAUTH_CALLBACK_DISABLED
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
  const expected=String(req.session.facebookOAuthState||"");
@@ -218,6 +220,8 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  if(!connected)return res.status(400).send("Facebook login succeeded, but no eligible Page was returned. Make sure you have Page access and approve the requested Page permissions.");
  req.session.regenerate(err=>{if(err)return res.status(500).send("Could not start secure session.");req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;req.session.save(e=>e?res.status(500).send("Could not save your login session."):res.redirect("/"));});
 }));
+*/
+
 app.post("/api/login",(req,res)=>{
  if(!ADMIN_PASSWORD)return res.status(503).json({error:"ADMIN_PASSWORD must be added to Render Environment before sign-in."});
  const submittedPassword=String(req.body?.password??"");
