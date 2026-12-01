@@ -96,6 +96,21 @@ async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS processed_events(event_id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'processing',created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS contacts_activity_idx ON contacts(page_id,last_interaction)`);
  await pool.query(`CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts(status,scheduled_at)`);
+ // Restore Page webhook subscriptions for every Facebook Login-connected Page after each restart.
+ // This does not alter the Facebook Login flow or comment-reply handlers.
+ const connectedPages=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE active=TRUE");
+ for(const savedPage of connectedPages.rows){
+  try{
+   const pageToken=decryptToken(savedPage.access_token_encrypted);
+   await axios.post(GRAPH_BASE+"/"+savedPage.page_id+"/subscribed_apps",{},{
+    params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:pageToken},
+    timeout:15000
+   });
+   console.log("Page webhook subscriptions refreshed:",{pageId:savedPage.page_id,pageName:savedPage.page_name,fields:["messages","messaging_postbacks","feed"]});
+  }catch(e){
+   console.error("Could not refresh Page webhook subscriptions:",{pageId:savedPage.page_id,message:e.response?.data?.error?.message||e.message});
+  }
+ }
  console.log("Multi-user database is ready.");
  console.log("IchaBot database is ready.");
 }
