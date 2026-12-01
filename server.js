@@ -2,15 +2,10 @@ require("dotenv").config();
 const express=require("express"),axios=require("axios"),path=require("path"),crypto=require("crypto"),session=require("express-session"),PgSession=require("connect-pg-simple")(session),helmet=require("helmet"),{Pool}=require("pg");
 const app=express(),PORT=process.env.PORT||3000;
 const GRAPH_VERSION=(process.env.META_GRAPH_VERSION||"v25.0").replace(/^\/?/,"v").replace(/^vv/,"v"),GRAPH_BASE="https://graph.facebook.com/"+GRAPH_VERSION;
-const LEGACY_PAGE_ID=String(process.env.PAGE_ID||"").trim(),LEGACY_PAGE_TOKEN=String(process.env.PAGE_ACCESS_TOKEN||"").trim(),LEGACY_PAGE_NAME=String(process.env.PAGE_NAME||"Connected Facebook Page").trim();
+const LEGACY_PAGE_ID=String(process.env.PAGE_ID||"").trim();
 function configuredPageCredentials(){
- if(LEGACY_PAGE_ID)return [{id:LEGACY_PAGE_ID,token:LEGACY_PAGE_TOKEN,name:LEGACY_PAGE_NAME}];
- const keys=Object.keys(process.env).filter(k=>/^PAGE_\d+_ID$/.test(k)).sort((a,b)=>Number(a.match(/^PAGE_(\d+)_ID$/)[1])-Number(b.match(/^PAGE_(\d+)_ID$/)[1]));
- for(const key of keys){
-  const n=key.match(/^PAGE_(\d+)_ID$/)[1],id=String(process.env[key]||'').trim(),token=String(process.env['PAGE_'+n+'_ACCESS_TOKEN']||'').trim(),name=String(process.env['PAGE_'+n+'_NAME']||'Connected Facebook Page').trim();
-  if(id&&token)return [{id,token,name}];
- }
- return [];
+ // PAGE_ID identifies the owner's Page. Page credentials come only from Facebook Login.
+ return LEGACY_PAGE_ID?[{id:LEGACY_PAGE_ID,name:"Connected Facebook Page"}]:[];
 }
 const PLATFORM_ADMIN_PASSWORD=process.env.PLATFORM_ADMIN_PASSWORD||"";
 const FREE_SUBSCRIBER_LIMIT=2000;
