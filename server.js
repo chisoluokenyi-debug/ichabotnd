@@ -120,7 +120,11 @@ async function claimEvent(id){const r=await pool.query(`INSERT INTO processed_ev
 async function finishEvent(id,ok){await pool.query(`UPDATE processed_events SET status=$2,updated_at=NOW() WHERE event_id=$1`,[id,ok?"processed":"failed"]);}
 async function processMessage(event,page){
  // Only a real inbound Messenger message makes someone a subscriber. Ignore delivery/read events and Page echoes.
- if(!event.sender?.id||!event.message||event.message.is_echo||!pageReady(page))return;
+ if(!event.sender?.id||!event.message||event.message.is_echo||!pageReady(page)){
+  console.log("Messenger event ignored:",{hasSender:!!event.sender?.id,hasMessage:!!event.message,isEcho:!!event.message?.is_echo,pageReady:pageReady(page),hasPostback:!!event.postback});
+  return;
+ }
+ console.log("Inbound Messenger message accepted:",{pageId:page.page_id,hasSender:true,hasText:typeof event.message.text==="string",textLength:String(event.message.text||"").length,hasAttachments:!!event.message.attachments?.length});
  const pageId=page.page_id,psid=String(event.sender.id),mid=event.message?.mid,eventId=mid?"message:"+pageId+":"+mid:null;
  if(eventId&&!(await claimEvent(eventId)))return;
  try{const settings=await getSettings(pageId);
@@ -146,7 +150,8 @@ async function processMessage(event,page){
     if(once.rowCount)reply=settings.default_reply;
    }else reply=settings.default_reply;
   }
-  if(reply){try{await sendMessage(page,psid,reply);}catch(e){if(first)await pool.query(`UPDATE contacts SET welcome_claimed_at=NULL WHERE page_id=$1 AND psid=$2`,[pageId,psid]);else if(settings.default_reply_mode==="once")await pool.query(`UPDATE contacts SET default_reply_sent=FALSE WHERE page_id=$1 AND psid=$2`,[pageId,psid]);throw e;}}
+  console.log("Messenger reply decision:",{pageId,first,welcomeEnabled:settings.welcome_enabled,defaultEnabled:settings.default_enabled,defaultMode:settings.default_reply_mode,replySelected:!!reply,replyLength:reply.length});
+  if(reply){try{const result=await sendMessage(page,psid,reply);console.log("Messenger reply sent:",{pageId,first,messageId:result?.message_id||null});}catch(e){console.error("Messenger reply send failed:",e.response?.data?.error||e.message);if(first)await pool.query(`UPDATE contacts SET welcome_claimed_at=NULL WHERE page_id=$1 AND psid=$2`,[pageId,psid]);else if(settings.default_reply_mode==="once")await pool.query(`UPDATE contacts SET default_reply_sent=FALSE WHERE page_id=$1 AND psid=$2`,[pageId,psid]);throw e;}}
   if(first)await pool.query(`UPDATE contacts SET first_message=FALSE,welcome_claimed_at=NULL WHERE page_id=$1 AND psid=$2`,[pageId,psid]);
   if(eventId)await finishEvent(eventId,true);
  }catch(e){if(eventId)await finishEvent(eventId,false);throw e;}
