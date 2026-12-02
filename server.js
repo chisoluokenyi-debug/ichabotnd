@@ -217,10 +217,9 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Persist OAuth state in PostgreSQL so Facebook's cross-site redirect does not
  // depend on a browser session cookie or a particular Render instance.
  await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
- const requestHost=String(req.get("host")||"").toLowerCase();
- const allowedHosts=new Set(["tanphat.shop","www.tanphat.shop","ichabotnd.onrender.com"]);
- const requestOrigin=allowedHosts.has(requestHost)?"https://"+requestHost:APP_BASE_URL;
- const redirectUri=requestOrigin+"/auth/facebook/callback";
+ // Use one canonical callback URL for every login entry point. Facebook requires
+ // the redirect_uri used at authorization and token exchange to match exactly.
+ const redirectUri="https://tanphat.shop/auth/facebook/callback";
  await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[stateHash,redirectUri]);
  // Request comment-management and private-reply permissions as well as Messenger access.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
