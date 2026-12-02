@@ -222,7 +222,11 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  const requestOrigin=allowedHosts.has(requestHost)?"https://"+requestHost:APP_BASE_URL;
  const redirectUri=requestOrigin+"/auth/facebook/callback";
  await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[stateHash,redirectUri]);
- const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement"});
+ // Request comment-management and private-reply permissions as well as Messenger access.
+ // Meta may withhold advanced permissions until App Review; missing optional scopes
+ // must not lock the owner out of the dashboard.
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content","read_page_mailboxes"];
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
@@ -244,7 +248,9 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const granted=new Set((permissionResponse.data.data||[]).filter(p=>p.status==="granted").map(p=>String(p.permission)));
  const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
  const missingPermissions=requiredPermissions.filter(p=>!granted.has(p));
- if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant all permissions required for comment private replies. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve every requested permission.");
+ if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant the basic Page and Messenger permissions. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve these permissions.");
+ const commentPermissions=["pages_manage_engagement","pages_read_user_content","read_page_mailboxes"];
+ console.log("Facebook optional comment permission diagnostic:",{granted:commentPermissions.filter(p=>granted.has(p)),missing:commentPermissions.filter(p=>!granted.has(p))});
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
  const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
  const ownerLock=await pool.query(`INSERT INTO ichabot_owner(singleton,facebook_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING RETURNING facebook_id`,[facebookId]);
