@@ -271,16 +271,23 @@ app.delete("/api/pages/:id",requireAdmin,(req,res)=>res.status(403).json({error:
 app.get("/api/audience/export.csv",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT psid,first_name,middle_name,last_name,last_interaction,created_at FROM contacts WHERE page_id=$1 ORDER BY last_interaction DESC`,[p.page_id]);const rows=[["page_id","page_scoped_messenger_id","first_name","middle_name","last_name","last_interaction","first_seen"],...r.rows.map(x=>[p.page_id,x.psid,x.first_name,x.middle_name,x.last_name,x.last_interaction?.toISOString?.()||"",x.created_at?.toISOString?.()||""])];res.setHeader("Content-Type","text/csv; charset=utf-8");res.setHeader("Content-Disposition",'attachment; filename="ichabot-page-subscribers.csv"');res.send(rows.map(row=>row.map(csvCell).join(",")).join("\r\n"));}));
 app.get("/api/audience",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE last_interaction>NOW()-INTERVAL '24 hours')::int AS eligible FROM contacts WHERE page_id=$1`,[p.page_id]);res.json({total:Number(r.rows[0].total||0),eligible:Number(r.rows[0].eligible||0),windowHours:24});}));
 
-// Historical recovery is read-only with respect to Facebook and never sends replies.
-async function scanRecentPageComments(page,days=6){
- const since=Math.floor(Date.now()/1000)-days*86400;
- let feedUrl=GRAPH_BASE+"/"+page.page_id+"/feed";
- let feedParams={fields:"id,created_time",limit:100,access_token:page.accessToken};
- let scannedPosts=0,seen=0,saved=0,unavailable=0;
- const maxPosts=1500;
- while(feedUrl&&scannedPosts<maxPosts){
-  const feed=await axios.get(feedUrl,{params:feedParams,timeout:25000});
-  feedUrl=ge first."});const title=String(req.body.title||"").trim(),message=String(req.body.message||"").trim(),id=Number(req.body.id||0);if(!title||!message)return res.status(400).json({error:"Enter a title and message."});if(title.length>80||message.length>2000)return res.status(400).json({error:"Title or message is too long."});if(id>0){const r=await pool.query(`UPDATE saved_messages SET title=$1,message=$2,updated_at=NOW() WHERE id=$3 AND page_id=$4 RETURNING id,title,message,created_at,updated_at`,[title,message,id,p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});return res.json({success:true,message:"Saved message updated.",savedMessage:r.rows[0]});}const r=await pool.query(`INSERT INTO saved_messages(page_id,title,message) VALUES($1,$2,$3) RETURNING id,title,message,created_at,updated_at`,[p.page_id,title,message]);res.status(201).json({success:true,message:"Saved message created.",savedMessage:r.rows[0]});}));
+// Saved-message management. Historical comment recovery has been removed.
+app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);
+ if(!p)return res.status(503).json({error:"Connect a Page first."});
+ const title=String(req.body.title||"").trim();
+ const message=String(req.body.message||"").trim();
+ const id=Number(req.body.id||0);
+ if(!title||!message)return res.status(400).json({error:"Enter a title and message."});
+ if(title.length>80||message.length>2000)return res.status(400).json({error:"Title or message is too long."});
+ if(id>0){
+  const r=await pool.query(`UPDATE saved_messages SET title=$1,message=$2,updated_at=NOW() WHERE id=$3 AND page_id=$4 RETURNING id,title,message,created_at,updated_at`,[title,message,id,p.page_id]);
+  if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});
+  return res.json({success:true,message:"Saved message updated.",savedMessage:r.rows[0]});
+ }
+ const r=await pool.query(`INSERT INTO saved_messages(page_id,title,message) VALUES($1,$2,$3) RETURNING id,title,message,created_at,updated_at`,[p.page_id,title,message]);
+ res.status(201).json({success:true,message:"Saved message created.",savedMessage:r.rows[0]});
+}));
 app.delete("/api/saved-messages/:id",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query("DELETE FROM saved_messages WHERE id=$1 AND page_id=$2 RETURNING id",[Number(req.params.id),p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});res.json({success:true});}));
 app.get("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const s=await getSettings(p.page_id);res.json({...s,comment_reply:s.comment_private_reply});}));
 app.post("/api/settings",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),c=String(req.body.comment_reply||"").trim(),cp=String(req.body.comment_public_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d,c,cp].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query(`INSERT INTO settings(page_id,welcome_enabled,welcome_message,default_enabled,default_reply,default_reply_mode,comment_enabled,comment_private_reply,comment_public_reply,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT(page_id) DO UPDATE SET welcome_enabled=EXCLUDED.welcome_enabled,welcome_message=EXCLUDED.welcome_message,default_enabled=EXCLUDED.default_enabled,default_reply=EXCLUDED.default_reply,default_reply_mode=EXCLUDED.default_reply_mode,comment_enabled=EXCLUDED.comment_enabled,comment_private_reply=EXCLUDED.comment_private_reply,comment_public_reply=EXCLUDED.comment_public_reply,updated_at=NOW()`,[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,c,cp]);res.json({success:true,message:"Private comment reply settings saved."});}));
