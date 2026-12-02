@@ -94,6 +94,9 @@ async function initDatabase(){
  await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ`);
  await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ`);
  await pool.query(`CREATE TABLE IF NOT EXISTS processed_events(event_id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'processing',created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
+ // Isolated storage for the historical scan; does not alter comment automation.
+ await pool.query("CREATE TABLE IF NOT EXISTS recovered_comments(page_id TEXT NOT NULL,comment_id TEXT NOT NULL,post_id TEXT NOT NULL,commenter_id TEXT,commenter_name TEXT,comment_text TEXT,comment_created_at TIMESTAMPTZ,recovered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(page_id,comment_id))");
+ await pool.query("CREATE INDEX IF NOT EXISTS recovered_comments_recent_idx ON recovered_comments(page_id,comment_created_at DESC)");
  await pool.query(`CREATE INDEX IF NOT EXISTS contacts_activity_idx ON contacts(page_id,last_interaction)`);
  await pool.query(`CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts(status,scheduled_at)`);
  // Restore Page webhook subscriptions for every Facebook Login-connected Page after each restart.
@@ -270,6 +273,55 @@ app.post("/api/pages",requireAdmin,(req,res)=>res.status(403).json({error:"Page 
 app.delete("/api/pages/:id",requireAdmin,(req,res)=>res.status(403).json({error:"The Render-connected Page cannot be disconnected from the dashboard."}));
 app.get("/api/audience/export.csv",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT psid,first_name,middle_name,last_name,last_interaction,created_at FROM contacts WHERE page_id=$1 ORDER BY last_interaction DESC`,[p.page_id]);const rows=[["page_id","page_scoped_messenger_id","first_name","middle_name","last_name","last_interaction","first_seen"],...r.rows.map(x=>[p.page_id,x.psid,x.first_name,x.middle_name,x.last_name,x.last_interaction?.toISOString?.()||"",x.created_at?.toISOString?.()||""])];res.setHeader("Content-Type","text/csv; charset=utf-8");res.setHeader("Content-Disposition",'attachment; filename="ichabot-page-subscribers.csv"');res.send(rows.map(row=>row.map(csvCell).join(",")).join("\r\n"));}));
 app.get("/api/audience",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE last_interaction>NOW()-INTERVAL '24 hours')::int AS eligible FROM contacts WHERE page_id=$1`,[p.page_id]);res.json({total:Number(r.rows[0].total||0),eligible:Number(r.rows[0].eligible||0),windowHours:24});}));
+
+// Historical recovery is read-only with respect to Facebook and never sends replies.
+async function scanRecentPageComments(page,days=6){
+ const since=Math.floor(Date.now()/1000)-days*86400;
+ let feedUrl=GRAPH_BASE+"/"+page.page_id+"/feed";
+ let feedParams={fields:"id,created_time",limit:100,access_token:page.accessToken};
+ let scannedPosts=0,seen=0,saved=0,unavailable=0;
+ const maxPosts=1500;
+ while(feedUrl&&scannedPosts<maxPosts){
+  const feed=await axios.get(feedUrl,{params:feedParams,timeout:25000});
+  feedUrl=feed.data?.paging?.next||null;feedParams={};
+  for(const post of (feed.data?.data||[])){
+   if(!post.id)continue;
+   scannedPosts++;
+   let commentsUrl=GRAPH_BASE+"/"+post.id+"/comments";
+   let commentsParams={since,filter:"stream",order:"chronological",fields:"id,created_time,from{id,name},message",limit:100,access_token:page.accessToken};
+   while(commentsUrl){
+    let response;
+    try{response=await axios.get(commentsUrl,{params:commentsParams,timeout:25000});}
+    catch(e){unavailable++;console.warn("Comment recovery could not read a post:",{pageId:page.page_id,postId:post.id,code:e.response?.data?.error?.code||null,message:e.response?.data?.error?.message||e.message});break;}
+    commentsUrl=response.data?.paging?.next||null;commentsParams={};
+    for(const c of (response.data?.data||[])){
+     if(!c.id||!c.created_time||new Date(c.created_time).getTime()<since*1000)continue;
+     if(String(c.from?.id||"")===String(page.page_id))continue;
+     seen++;
+     const q=await pool.query("INSERT INTO recovered_comments(page_id,comment_id,post_id,commenter_id,commenter_name,comment_text,comment_created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(page_id,comment_id) DO UPDATE SET commenter_id=COALESCE(EXCLUDED.commenter_id,recovered_comments.commenter_id),commenter_name=COALESCE(EXCLUDED.commenter_name,recovered_comments.commenter_name),comment_text=COALESCE(EXCLUDED.comment_text,recovered_comments.comment_text) RETURNING (xmax=0) AS inserted",[page.page_id,String(c.id),String(post.id),c.from?.id?String(c.from.id):null,String(c.from?.name||"").slice(0,250)||null,String(c.message||"").slice(0,2000)||null,c.created_time]);
+     if(q.rows[0]?.inserted)saved++;
+    }
+   }
+   if(scannedPosts>=maxPosts)break;
+  }
+ }
+ return{days,scannedPosts,commentsFound:seen,newlySaved:saved,postsUnavailable:unavailable,hitPostSafetyLimit:scannedPosts>=maxPosts};
+}
+app.get("/api/comment-recovery",requireAdmin,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Facebook Page first."});
+ const r=await pool.query("SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE comment_created_at>=NOW()-INTERVAL '6 days')::int AS recent,MAX(recovered_at) AS last_recovery FROM recovered_comments WHERE page_id=$1",[p.page_id]);
+ res.json({pageName:p.page_name,...r.rows[0]});
+}));
+app.get("/api/comment-recovery/list",requireAdmin,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Facebook Page first."});
+ const r=await pool.query("SELECT comment_id,post_id,commenter_name,commenter_id,comment_text,comment_created_at FROM recovered_comments WHERE page_id=$1 AND comment_created_at>=NOW()-INTERVAL '6 days' ORDER BY comment_created_at DESC LIMIT 500",[p.page_id]);
+ res.json({comments:r.rows});
+}));
+app.post("/api/comment-recovery/scan",requireAdmin,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);if(!pageReady(p))return res.status(503).json({error:"Connect a Facebook Page first."});
+ try{const result=await scanRecentPageComments(p,6);const count=await pool.query("SELECT COUNT(*)::int AS total FROM recovered_comments WHERE page_id=$1 AND comment_created_at>=NOW()-INTERVAL '6 days'",[p.page_id]);res.json({success:true,...result,totalSaved:Number(count.rows[0].total||0),pageName:p.page_name});}
+ catch(e){const x=e.response?.data?.error||{};const detail=x.message||e.message||"Meta could not retrieve the Page comments.";res.status(502).json({error:detail,metaCode:x.code||null,metaSubcode:x.error_subcode||null,permissionLikely:Number(x.code)===200||Number(x.code)===10});}
+}));
 app.get("/api/saved-messages",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT id,title,message,created_at,updated_at FROM saved_messages WHERE page_id=$1 ORDER BY updated_at DESC,id DESC`,[p.page_id]);res.json(r.rows);}));
 app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const title=String(req.body.title||"").trim(),message=String(req.body.message||"").trim(),id=Number(req.body.id||0);if(!title||!message)return res.status(400).json({error:"Enter a title and message."});if(title.length>80||message.length>2000)return res.status(400).json({error:"Title or message is too long."});if(id>0){const r=await pool.query(`UPDATE saved_messages SET title=$1,message=$2,updated_at=NOW() WHERE id=$3 AND page_id=$4 RETURNING id,title,message,created_at,updated_at`,[title,message,id,p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});return res.json({success:true,message:"Saved message updated.",savedMessage:r.rows[0]});}const r=await pool.query(`INSERT INTO saved_messages(page_id,title,message) VALUES($1,$2,$3) RETURNING id,title,message,created_at,updated_at`,[p.page_id,title,message]);res.status(201).json({success:true,message:"Saved message created.",savedMessage:r.rows[0]});}));
 app.delete("/api/saved-messages/:id",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query("DELETE FROM saved_messages WHERE id=$1 AND page_id=$2 RETURNING id",[Number(req.params.id),p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});res.json({success:true});}));
