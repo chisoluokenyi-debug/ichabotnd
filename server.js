@@ -45,6 +45,8 @@ async function graphPost(page,endpoint,data){const r=await axios.post(GRAPH_BASE
 async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_users(id BIGSERIAL PRIMARY KEY,facebook_id TEXT UNIQUE NOT NULL,display_name TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_owner(singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton=TRUE),facebook_id TEXT UNIQUE NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
+ await pool.query(`CREATE TABLE IF NOT EXISTS facebook_oauth_states(state_hash TEXT PRIMARY KEY,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
+ await pool.query(`DELETE FROM facebook_oauth_states WHERE expires_at<NOW()`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS paid_until TIMESTAMPTZ`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS lifetime_access BOOLEAN NOT NULL DEFAULT FALSE`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS paywall_notified_at TIMESTAMPTZ`);
@@ -207,22 +209,24 @@ async function processComment(v,page){
   console.error("Comment automation failed:",{pageId:page.page_id,commentId:id,message:e.message});
  }
 }
-app.get("/auth/facebook",(req,res)=>{
- if(!facebookLoginReady())return res.status(403).send("Facebook customer connections are disabled. This bot is for its owner's Page only.");
+app.get("/auth/facebook",asyncRoute(async(req,res)=>{
+ if(!facebookLoginReady())return res.status(403).send("Facebook Login is not configured. Please check META_APP_ID, META_APP_SECRET, and APP_BASE_URL in Render.");
  const state=crypto.randomBytes(32).toString("hex");
- req.session.facebookOAuthState=state;
- req.session.save(err=>{
-  if(err)return res.status(500).send("Could not start Facebook Login.");
-  const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
-  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement"});
-  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
- });
-});
+ const stateHash=crypto.createHash("sha256").update(state).digest("hex");
+ // Persist OAuth state in PostgreSQL so Facebook's cross-site redirect does not
+ // depend on a browser session cookie or a particular Render instance.
+ await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
+ await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at) VALUES($1,NOW()+INTERVAL '10 minutes')",[stateHash]);
+ const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement"});
+ res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
+}));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
- const expected=String(req.session.facebookOAuthState||"");
- delete req.session.facebookOAuthState;
- if(!expected||!safeEqual(state,expected))return res.status(400).send("Facebook Login could not be verified. Please try again.");
+ if(!/^[a-f0-9]{64}$/i.test(state))return res.status(400).send("Facebook Login could not be verified. Please start again from the IchaBot dashboard.");
+ const stateHash=crypto.createHash("sha256").update(state).digest("hex");
+ const verifiedState=await pool.query("DELETE FROM facebook_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING state_hash",[stateHash]);
+ if(!verifiedState.rowCount)return res.status(400).send("Facebook Login could not be verified or has expired. Please start again from the IchaBot dashboard.");
  if(req.query.error)return res.redirect("/?facebook_login_error=cancelled");
  const code=String(req.query.code||"");
  if(!code)return res.status(400).send("Facebook did not return a login code.");
