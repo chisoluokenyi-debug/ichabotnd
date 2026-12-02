@@ -312,6 +312,11 @@ app.get("/api/comment-recovery",requireAdmin,asyncRoute(async(req,res)=>{
  const r=await pool.query("SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE comment_created_at>=NOW()-INTERVAL '6 days')::int AS recent,MAX(recovered_at) AS last_recovery FROM recovered_comments WHERE page_id=$1",[p.page_id]);
  res.json({pageName:p.page_name,...r.rows[0]});
 }));
+app.get("/api/comment-recovery/list",requireAdmin,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Facebook Page first."});
+ const r=await pool.query("SELECT comment_id,post_id,commenter_name,commenter_id,comment_text,comment_created_at FROM recovered_comments WHERE page_id=$1 AND comment_created_at>=NOW()-INTERVAL '6 days' ORDER BY comment_created_at DESC LIMIT 500",[p.page_id]);
+ res.json({comments:r.rows});
+}));
 app.post("/api/comment-recovery/scan",requireAdmin,asyncRoute(async(req,res)=>{
  const p=await pageFor(req);if(!pageReady(p))return res.status(503).json({error:"Connect a Facebook Page first."});
  try{const result=await scanRecentPageComments(p,6);const count=await pool.query("SELECT COUNT(*)::int AS total FROM recovered_comments WHERE page_id=$1 AND comment_created_at>=NOW()-INTERVAL '6 days'",[p.page_id]);res.json({success:true,...result,totalSaved:Number(count.rows[0].total||0),pageName:p.page_name});}
