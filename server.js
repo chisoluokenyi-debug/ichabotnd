@@ -46,6 +46,7 @@ async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_users(id BIGSERIAL PRIMARY KEY,facebook_id TEXT UNIQUE NOT NULL,display_name TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_owner(singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton=TRUE),facebook_id TEXT UNIQUE NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE TABLE IF NOT EXISTS facebook_oauth_states(state_hash TEXT PRIMARY KEY,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
+ await pool.query(`ALTER TABLE facebook_oauth_states ADD COLUMN IF NOT EXISTS redirect_uri TEXT`);
  await pool.query(`DELETE FROM facebook_oauth_states WHERE expires_at<NOW()`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS paid_until TIMESTAMPTZ`);
  await pool.query(`ALTER TABLE ichabot_users ADD COLUMN IF NOT EXISTS lifetime_access BOOLEAN NOT NULL DEFAULT FALSE`);
@@ -216,8 +217,11 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Persist OAuth state in PostgreSQL so Facebook's cross-site redirect does not
  // depend on a browser session cookie or a particular Render instance.
  await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
- await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at) VALUES($1,NOW()+INTERVAL '10 minutes')",[stateHash]);
- const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
+ const requestHost=String(req.get("host")||"").toLowerCase();
+ const allowedHosts=new Set(["tanphat.shop","www.tanphat.shop","ichabotnd.onrender.com"]);
+ const requestOrigin=allowedHosts.has(requestHost)?"https://"+requestHost:APP_BASE_URL;
+ const redirectUri=requestOrigin+"/auth/facebook/callback";
+ await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[stateHash,redirectUri]);
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
@@ -225,12 +229,12 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
  if(!/^[a-f0-9]{64}$/i.test(state))return res.status(400).send("Facebook Login could not be verified. Please start again from the IchaBot dashboard.");
  const stateHash=crypto.createHash("sha256").update(state).digest("hex");
- const verifiedState=await pool.query("DELETE FROM facebook_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING state_hash",[stateHash]);
+ const verifiedState=await pool.query("DELETE FROM facebook_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING redirect_uri",[stateHash]);
  if(!verifiedState.rowCount)return res.status(400).send("Facebook Login could not be verified or has expired. Please start again from the IchaBot dashboard.");
  if(req.query.error)return res.redirect("/?facebook_login_error=cancelled");
  const code=String(req.query.code||"");
  if(!code)return res.status(400).send("Facebook did not return a login code.");
- const redirectUri=APP_BASE_URL+"/auth/facebook/callback";
+ const redirectUri=String(verifiedState.rows[0].redirect_uri||APP_BASE_URL+"/auth/facebook/callback");
  const token=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{client_id:META_APP_ID,client_secret:APP_SECRET,redirect_uri:redirectUri,code},timeout:20000});
  // Never fall back to the short-lived login token: its Page token may expire quickly.
  const extended=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{grant_type:"fb_exchange_token",client_id:META_APP_ID,client_secret:APP_SECRET,fb_exchange_token:token.data.access_token},timeout:20000});
@@ -313,7 +317,7 @@ app.post("/webhook",(req,res)=>{
  console.log("Meta webhook signature accepted:",{object:payload.object||null,entries:entries.length,matchingPageEntries:entries.length,messagingEvents:entries.reduce((n,e)=>n+(Array.isArray(e.messaging)?e.messaging.length:0),0),changes:entries.flatMap(e=>(Array.isArray(e.changes)?e.changes:[]).map(c=>({field:c.field||null,item:c.value?.item||null,verb:c.value?.verb||null,hasCommentId:!!(c.value?.comment_id||c.value?.id)}))),webhookEntryCount:entries.length});
  res.sendStatus(200);processPayload(payload).catch(e=>console.error("Webhook handler failed:",e.message));
 });
-app.get("/health",asyncRoute(async(req,res)=>res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:(await getPages()).length>0,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)})));
+app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
 app.get("/",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
 initDatabase().then(()=>app.listen(PORT,()=>{console.log("IchaBot listening at "+APP_BASE_URL);processDue();setInterval(processDue,15000);})).catch(e=>{console.error("IchaBot startup failed:",e);process.exit(1);});
