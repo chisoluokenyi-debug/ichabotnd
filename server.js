@@ -367,6 +367,27 @@ app.get("/api/broadcasts",requireAdmin,asyncRoute(async(req,res)=>{
  const r=await pool.query("SELECT id,message,scheduled_at,status,sent_count,failed_count,eligible_count,error_message,created_at,completed_at,(SELECT COUNT(*)::int FROM broadcast_recipients br WHERE br.broadcast_id=broadcasts.id AND br.status='pending') AS pending_count FROM broadcasts WHERE page_id=$1 ORDER BY created_at DESC LIMIT 50",[p.page_id]);
  res.json(r.rows);
 }));
+app.post("/api/broadcasts/:id/resume",requireAdmin,asyncRoute(async(req,res)=>{
+ const p=await pageFor(req);
+ if(!pageReady(p))return res.status(503).json({error:"Connect a Page first."});
+ const id=Number(req.params.id);
+ if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid broadcast ID."});
+ const job=await pool.query("SELECT id,status FROM broadcasts WHERE id=$1 AND page_id=$2",[id,p.page_id]);
+ if(!job.rowCount)return res.status(404).json({error:"Broadcast not found for this Page."});
+ if(job.rows[0].status!=="paused")return res.status(409).json({error:"Only a paused broadcast can be resumed."});
+ const pending=await pool.query("SELECT COUNT(*)::int AS count FROM broadcast_recipients WHERE broadcast_id=$1 AND status='pending'",[id]);
+ if(!Number(pending.rows[0].count))return res.status(409).json({error:"This broadcast has no pending recipients left."});
+ // Check that the saved Page token still resolves to this Page. Meta still decides
+ // whether messaging is permitted; any delivery restriction will pause the campaign again.
+ try{
+  const check=await axios.get(GRAPH_BASE+"/"+encodeURIComponent(p.page_id),{params:{fields:"id",access_token:p.accessToken},timeout:15000});
+  if(String(check.data?.id||"")!==String(p.page_id))throw new Error("The connected Page token did not match this Page.");
+ }catch(e){
+  return res.status(409).json({error:"Facebook could not validate this Page token. Reconnect the Page with Facebook Login before resuming."});
+ }
+ await pool.query("UPDATE broadcasts SET status='scheduled',scheduled_at=NOW(),completed_at=NULL,locked_at=NULL,error_message=NULL WHERE id=$1 AND page_id=$2 AND status='paused'",[id,p.page_id]);
+ res.json({success:true,message:"Broadcast resumed for its remaining pending recipients. Meta messaging eligibility and restrictions still apply."});
+}));
 let workerRunning=false;
 async function processDue(){
  if(workerRunning)return;
