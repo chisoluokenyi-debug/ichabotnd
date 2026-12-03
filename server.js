@@ -196,7 +196,7 @@ async function processComment(v,page){
    const privateEventId="comment-private:"+page.page_id+":"+id;
    if(await claimEvent(privateEventId)){
     try{
-     const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
+     const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},messaging_type:"RESPONSE",message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
      console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null,recipientId:result.recipient_id||null});
      await finishEvent(privateEventId,true);
     }catch(e){
