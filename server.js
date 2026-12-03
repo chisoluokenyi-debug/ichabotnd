@@ -8,7 +8,7 @@ function configuredPageCredentials(){
  return LEGACY_PAGE_ID?[{id:LEGACY_PAGE_ID,name:"Connected Facebook Page"}]:[];
 }
 const PLATFORM_ADMIN_PASSWORD=process.env.PLATFORM_ADMIN_PASSWORD||"";
-const FREE_SUBSCRIBER_LIMIT=2000;
+const FREE_SUBSCRIBER_LIMIT=null; // IchaBot is temporarily free with no in-app subscriber cap.
 const APP_SECRET=process.env.META_APP_SECRET||"",VERIFY_TOKEN=process.env.META_WEBHOOK_VERIFY_TOKEN||"",ADMIN_PASSWORD=process.env.ADMIN_PASSWORD||"",SESSION_SECRET=process.env.SESSION_SECRET||"",META_APP_ID=String(process.env.META_APP_ID||"").trim();
 const APP_BASE_URL=(process.env.APP_BASE_URL||process.env.RENDER_EXTERNAL_URL||"https://ichabotnd.onrender.com").replace(/\/+$/,"");
 if(!process.env.DATABASE_URL)throw new Error("DATABASE_URL is missing.");
@@ -38,7 +38,7 @@ async function getPages(ownerUserId=null){if(!ownerUserId)return[];return(await 
 async function subscriptionForUser(userId){if(!userId)return null;const r=await pool.query(`SELECT u.id,u.paid_until,u.lifetime_access,u.paywall_notified_at,COUNT(c.psid)::int AS subscribers FROM ichabot_users u LEFT JOIN facebook_pages p ON p.owner_user_id=u.id AND p.active=TRUE LEFT JOIN contacts c ON c.page_id=p.page_id WHERE u.id=$1 GROUP BY u.id`,[userId]);return r.rows[0]||null;}
 async function subscriptionForPage(pageId){const r=await pool.query(`SELECT u.id,u.paid_until,u.lifetime_access,u.paywall_notified_at,COUNT(c.psid)::int AS subscribers FROM facebook_pages p JOIN ichabot_users u ON u.id=p.owner_user_id LEFT JOIN facebook_pages allp ON allp.owner_user_id=u.id AND allp.active=TRUE LEFT JOIN contacts c ON c.page_id=allp.page_id WHERE p.page_id=$1 GROUP BY u.id`,[String(pageId)]);return r.rows[0]||null;}
 function premiumActive(sub){return !!(sub?.lifetime_access||(sub?.paid_until&&new Date(sub.paid_until).getTime()>Date.now()));}
-async function requirePaidSubscription(req,res,next){try{const sub=await subscriptionForUser(req.session.userId);if(sub&&Number(sub.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(sub))return res.status(402).json({error:"You have reached 2,000 subscribers. Email your USDT payment proof to info@tanphat.shop. IchaBot will be restored after the owner approves your payment."});next();}catch(e){next(e);}}
+function requirePaidSubscription(req,res,next){next();}
 async function pageFor(req){const owner=req.session.userId||null,id=String(req.query.pageId||req.body?.pageId||"").trim();if(id){const configuredIds=configuredPageCredentials().map(p=>p.id);const allowed=await pool.query("SELECT page_id FROM facebook_pages WHERE page_id=$1 AND active=TRUE AND (owner_user_id=$2 OR owner_user_id IS NULL OR page_id=ANY($3::text[]))",[id,owner,configuredIds]);if(!allowed.rowCount)throw Object.assign(new Error("Selected Facebook Page is not connected to this account."),{status:404});return getPage(id);}const pages=await getPages(owner);return pages.length?getPage(pages[0].page_id):null;}
 const pageReady=p=>Boolean(p&&p.page_id&&p.accessToken);
 async function graphPost(page,endpoint,data){const r=await axios.post(GRAPH_BASE+"/"+endpoint,data,{params:{access_token:page.accessToken},timeout:20000});return r.data;}
@@ -152,11 +152,7 @@ async function processMessage(event,page){
  if(eventId&&!(await claimEvent(eventId)))return;
  try{const settings=await getSettings(pageId);
   await pool.query(`INSERT INTO contacts(page_id,psid,last_interaction,first_message) VALUES($1,$2,NOW(),TRUE) ON CONFLICT(page_id,psid) DO UPDATE SET last_interaction=NOW()`,[pageId,psid]);
-  const subscription=await subscriptionForPage(pageId);
-  if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription)){
-   await pool.query(`UPDATE ichabot_users SET paywall_notified_at=COALESCE(paywall_notified_at,NOW()) WHERE id=$1`,[subscription.id]);
-   if(eventId)await finishEvent(eventId,true);return;
-  }
+  // All subscriber counts are currently free; continue normal Messenger automation.
   try{const profile=await axios.get(GRAPH_BASE+"/"+psid,{params:{fields:"first_name,last_name",access_token:page.accessToken},timeout:12000});await pool.query("UPDATE contacts SET first_name=COALESCE(NULLIF($1,''),first_name),last_name=COALESCE(NULLIF($2,''),last_name) WHERE page_id=$3 AND psid=$4",[String(profile.data.first_name||""),String(profile.data.last_name||""),pageId,psid]);}catch(e){const x=e.response?.data?.error||{};console.warn("Messenger profile lookup failed:",{status:e.response?.status||null,code:x.code||null,message:x.message||e.message});}
   const claim=await pool.query(`UPDATE contacts SET welcome_claimed_at=NOW() WHERE page_id=$1 AND psid=$2 AND first_message=TRUE AND (welcome_claimed_at IS NULL OR welcome_claimed_at<NOW()-INTERVAL '5 minutes') RETURNING psid`,[pageId,psid]);
   const first=claim.rowCount>0;
@@ -289,7 +285,7 @@ app.post("/api/login",(req,res)=>{
  req.session.regenerate(err=>{if(err)return res.status(500).json({error:"Could not start secure session."});req.session.adminAuthenticated=true;req.session.save(e=>e?res.status(500).json({error:"Could not save session."}):res.json({success:true}));});
 });
 app.post("/api/logout",(req,res)=>req.session.destroy(()=>res.json({success:true})));
-app.get("/api/me",asyncRoute(async(req,res)=>{const pages=await getPages(req.session.userId||null),subscription=await subscriptionForUser(req.session.userId);res.json({authenticated:!!req.session.adminAuthenticated,pageConnected:pages.length>0,pages:pages.map(p=>({pageId:p.page_id,pageName:p.page_name})),pageName:pages[0]?.page_name||null,pageId:pages[0]?.page_id||null,facebookLoginEnabled:facebookLoginReady(),needsSetup:!ADMIN_PASSWORD||!APP_SECRET||!VERIFY_TOKEN,subscription:subscription?{subscribers:Number(subscription.subscribers),limit:FREE_SUBSCRIBER_LIMIT,paidUntil:subscription.paid_until,active:premiumActive(subscription),paymentRequired:Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription)}:null});}));
+app.get("/api/me",asyncRoute(async(req,res)=>{const pages=await getPages(req.session.userId||null),subscription=await subscriptionForUser(req.session.userId);res.json({authenticated:!!req.session.adminAuthenticated,pageConnected:pages.length>0,pages:pages.map(p=>({pageId:p.page_id,pageName:p.page_name})),pageName:pages[0]?.page_name||null,pageId:pages[0]?.page_id||null,facebookLoginEnabled:facebookLoginReady(),needsSetup:!ADMIN_PASSWORD||!APP_SECRET||!VERIFY_TOKEN,subscription:subscription?{subscribers:Number(subscription.subscribers),limit:null,paidUntil:null,active:true,paymentRequired:false,free:true}:null});}));
 
 app.post("/api/platform-admin/login",(req,res)=>{if(!PLATFORM_ADMIN_PASSWORD)return res.status(503).json({error:"Set PLATFORM_ADMIN_PASSWORD in Render Environment first."});if(!safeEqual(req.body?.password,PLATFORM_ADMIN_PASSWORD))return res.status(401).json({error:"Incorrect administrator password."});req.session.regenerate(err=>{if(err)return res.status(500).json({error:"Could not start secure session."});req.session.platformAdminAuthenticated=true;req.session.save(e=>e?res.status(500).json({error:"Could not save session."}):res.json({success:true}));});});
 app.get("/api/platform-admin/me",(req,res)=>res.json({authenticated:!!req.session.platformAdminAuthenticated,configured:!!PLATFORM_ADMIN_PASSWORD}));
@@ -335,8 +331,7 @@ async function snapshotBroadcast(job){
  await pool.query("UPDATE broadcasts SET audience_snapshotted=TRUE,eligible_count=(SELECT COUNT(*)::int FROM broadcast_recipients WHERE broadcast_id=$1) WHERE id=$1",[job.id]);
 }
 async function sendBroadcastBatch(job,page){
- const subscription=await subscriptionForPage(page.page_id);
- if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))throw new Error("Customer reached the 2,000-subscriber free limit. Payment approval is required.");
+ // Broadcast access is free; Meta delivery eligibility and rate limits still apply.
  await snapshotBroadcast(job);
  const pending=await pool.query("SELECT psid FROM broadcast_recipients WHERE broadcast_id=$1 AND status='pending' ORDER BY psid LIMIT $2",[job.id,BROADCAST_BATCH_SIZE]);
  let sent=0,failed=0,firstError="",paused=false;
