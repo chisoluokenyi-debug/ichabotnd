@@ -310,13 +310,12 @@ app.get("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await p
 app.post("/api/settings",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),c=String(req.body.comment_reply||"").trim(),cp=String(req.body.comment_public_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d,c,cp].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query(`INSERT INTO settings(page_id,welcome_enabled,welcome_message,default_enabled,default_reply,default_reply_mode,comment_enabled,comment_private_reply,comment_public_reply,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT(page_id) DO UPDATE SET welcome_enabled=EXCLUDED.welcome_enabled,welcome_message=EXCLUDED.welcome_message,default_enabled=EXCLUDED.default_enabled,default_reply=EXCLUDED.default_reply,default_reply_mode=EXCLUDED.default_reply_mode,comment_enabled=EXCLUDED.comment_enabled,comment_private_reply=EXCLUDED.comment_private_reply,comment_public_reply=EXCLUDED.comment_public_reply,updated_at=NOW()`,[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,c,cp]);res.json({success:true,message:"Private comment reply settings saved."});}));
 function broadcastError(e){const x=e.response?.data?.error||{},code=Number(x.code||0),sub=Number(x.error_subcode||0);if(code===190&&sub===463)return "Facebook Page access token has expired. Reconnect this Page using Continue with Facebook to obtain a fresh token.";if(code===190)return "Facebook rejected the Page access token. Reconnect this Page using Continue with Facebook.";return String(x.error_user_msg||x.message||e.message||"Unknown Facebook delivery error").slice(0,1000);}
 const BROADCAST_BATCH_SIZE=50;
-const BROADCAST_MAX_AUDIENCE=50000;
 const BROADCAST_DELAY_MS=1000;
 function shouldStopBroadcast(e){const x=e.response?.data?.error||{},c=Number(x.code||0),sub=Number(x.error_subcode||0);return [190,4,17,32,613,10,200].includes(c)||sub===2446079;}
 async function snapshotBroadcast(job){
  const check=await pool.query("SELECT audience_snapshotted FROM broadcasts WHERE id=$1",[job.id]);
  if(check.rows[0]?.audience_snapshotted)return;
- await pool.query("INSERT INTO broadcast_recipients(broadcast_id,psid) SELECT $1,psid FROM contacts WHERE page_id=$2 AND last_interaction>NOW()-INTERVAL '24 hours' ORDER BY last_interaction DESC LIMIT $3 ON CONFLICT(broadcast_id,psid) DO NOTHING",[job.id,job.page_id,BROADCAST_MAX_AUDIENCE]);
+ await pool.query("INSERT INTO broadcast_recipients(broadcast_id,psid) SELECT $1,psid FROM contacts WHERE page_id=$2 AND last_interaction>NOW()-INTERVAL '24 hours' ORDER BY last_interaction DESC ON CONFLICT(broadcast_id,psid) DO NOTHING",[job.id,job.page_id]);
  await pool.query("UPDATE broadcasts SET audience_snapshotted=TRUE,eligible_count=(SELECT COUNT(*)::int FROM broadcast_recipients WHERE broadcast_id=$1) WHERE id=$1",[job.id]);
 }
 async function sendBroadcastBatch(job,page){
@@ -352,7 +351,7 @@ app.post("/api/broadcasts",requireAdmin,requirePaidSubscription,asyncRoute(async
  let at=null;
  if(req.body.scheduledAt){at=new Date(req.body.scheduledAt);if(Number.isNaN(at.getTime())||at.getTime()<=Date.now())return res.status(400).json({error:"Choose a valid future date and time."});}
  const created=await pool.query("INSERT INTO broadcasts(page_id,message,scheduled_at,status) VALUES($1,$2,$3,'scheduled') RETURNING *",[p.page_id,message,at||new Date()]);
- res.json({success:true,message:at?"Broadcast scheduled.":"Broadcast queued for up to 50,000 eligible contacts. Delivery runs in the background.",broadcast:created.rows[0]});
+ res.json({success:true,message:at?"Broadcast scheduled.":"Broadcast queued for all eligible contacts, with no fixed recipient cap. Delivery runs in background batches; Meta messaging eligibility and rate limits apply.",broadcast:created.rows[0]});
 }));
 app.get("/api/broadcasts",requireAdmin,asyncRoute(async(req,res)=>{
  const p=await pageFor(req);
