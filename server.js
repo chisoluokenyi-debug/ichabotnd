@@ -185,8 +185,7 @@ async function processMessage(event,page){
 }
 async function processComment(v,page){
  if(!pageReady(page)||!v||v.item!=="comment"||v.verb!=="add")return;
- const subscription=await subscriptionForPage(page.page_id);
- if(subscription&&Number(subscription.subscribers)>=FREE_SUBSCRIBER_LIMIT&&!premiumActive(subscription))return;
+ // Comment automation is independent of the bot owner's subscriber-plan limit.
  const id=String(v.comment_id||v.id||"");
  if(!id||(v.from&&String(v.from.id)===page.page_id))return;
  try{
