@@ -341,8 +341,8 @@ async function sendBroadcastBatch(job,page){
   }
   if(i<pending.rows.length-1&&!paused)await new Promise(resolve=>setTimeout(resolve,BROADCAST_DELAY_MS));
  }
- const counts=await pool.query("SELECT COUNT(*) FILTER(WHERE status='sent')::int AS sent,COUNT(*) FILTER(WHERE status='failed')::int AS failed,COUNT(*) FILTER(WHERE status='pending')::int AS remaining FROM broadcast_recipients WHERE broadcast_id=$1",[job.id]);
- return{sent:Number(counts.rows[0].sent||0),failed:Number(counts.rows[0].failed||0),eligible:Number(job.eligible_count||0),remaining:Number(counts.rows[0].remaining||0),errorMessage:paused?"Broadcast paused automatically after a Facebook permission, policy, token, or rate-limit error. "+firstError:firstError,paused};
+ const counts=await pool.query("SELECT COUNT(*)::int AS eligible,COUNT(*) FILTER(WHERE status='sent')::int AS sent,COUNT(*) FILTER(WHERE status='failed')::int AS failed,COUNT(*) FILTER(WHERE status='pending')::int AS remaining FROM broadcast_recipients WHERE broadcast_id=$1",[job.id]);
+ return{sent:Number(counts.rows[0].sent||0),failed:Number(counts.rows[0].failed||0),eligible:Number(counts.rows[0].eligible||0),remaining:Number(counts.rows[0].remaining||0),errorMessage:paused?"Broadcast paused automatically after a Facebook permission, policy, token, or rate-limit error. "+firstError:firstError,paused};
 }
 app.post("/api/broadcasts",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{
  const p=await pageFor(req);
