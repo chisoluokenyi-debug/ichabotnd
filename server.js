@@ -201,7 +201,19 @@ async function processComment(v,page){
      await finishEvent(privateEventId,true);
     }catch(e){
      const x=e.response?.data?.error||{};
-     console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,message:x.message||e.message});
+     let commentEligibility=null,eligibilityError=null;
+     try{
+      const check=await axios.get(GRAPH_BASE+"/"+encodeURIComponent(id),{params:{fields:"id,can_reply_privately",access_token:page.accessToken},timeout:10000});
+      commentEligibility=check.data||null;
+     }catch(checkError){
+      const ce=checkError.response?.data?.error||{};
+      eligibilityError={code:ce.code||null,subcode:ce.error_subcode||null,message:ce.message||checkError.message};
+     }
+     console.error("Private comment reply failed:",{
+      pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,
+      message:x.message||e.message,errorUserTitle:x.error_user_title||null,errorUserMessage:x.error_user_msg||null,
+      errorData:x.error_data||null,fbtraceId:x.fbtrace_id||null,commentEligibility,eligibilityError
+     });
      await finishEvent(privateEventId,false);
     }
    }
