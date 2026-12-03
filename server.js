@@ -190,24 +190,8 @@ async function processComment(v,page){
   if(!settings||!settings.comment_enabled)return;
   const name=String(v.from?.name||"").trim();
   const firstName=name.split(/\s+/)[0]||"";
-  const publicMessage=String(settings.comment_public_reply||"").trim();
   const privateMessage=String(settings.comment_private_reply||"").trim();
-  // Track public and private actions independently. A failed private send can
-  // be retried without posting the public comment reply a second time.
-  if(publicMessage){
-   const publicEventId="comment-public:"+page.page_id+":"+id;
-   if(await claimEvent(publicEventId)){
-    try{
-     const result=await graphPost(page,id+"/comments",{message:personalizeMessage(publicMessage,{first_name:firstName,full_name:name})});
-     console.log("Public Facebook comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.id||null});
-     await finishEvent(publicEventId,true);
-    }catch(e){
-     const x=e.response?.data?.error||{};
-     console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
-     await finishEvent(publicEventId,false);
-    }
-   }
-  }
+  // Private Messenger reply only. Public replies to Facebook comments are intentionally disabled.
   if(privateMessage){
    const privateEventId="comment-private:"+page.page_id+":"+id;
    if(await claimEvent(privateEventId)){
