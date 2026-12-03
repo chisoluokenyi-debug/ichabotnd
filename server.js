@@ -25,7 +25,7 @@ app.set("trust proxy",1);app.use(helmet({contentSecurityPolicy:false}));
 app.use(express.json({limit:"1mb",verify:(req,res,b)=>{if(req.path==="/webhook")req.rawBody=Buffer.from(b);}}));
 app.use(express.urlencoded({extended:true}));
 app.use(session({store:new PgSession({pool,tableName:"user_sessions",createTableIfMissing:true}),secret:SESSION_SECRET,resave:false,saveUninitialized:false,cookie:{httpOnly:true,sameSite:"lax",secure:process.env.NODE_ENV==="production",maxAge:8*60*60*1000}}));
-app.use(express.static(path.join(__dirname,"public")));
+app.use(express.static(path.join(__dirname,"public"),{setHeaders:(res)=>res.setHeader("Cache-Control","no-cache, no-store, must-revalidate")}));
 const asyncRoute=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 const requireAdmin=(req,res,next)=>req.session.adminAuthenticated?next():res.status(401).json({error:"Please sign in to the IchaBot dashboard."});
 const requirePlatformAdmin=(req,res,next)=>req.session.platformAdminAuthenticated?next():res.status(401).json({error:"Platform administrator sign-in required."});
@@ -430,7 +430,7 @@ app.post("/webhook",(req,res)=>{
  res.sendStatus(200);processPayload(payload).catch(e=>console.error("Webhook handler failed:",e.message));
 });
 app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
-app.get("/",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
+app.get("/",(req,res)=>{res.setHeader("Cache-Control","no-cache, no-store, must-revalidate");res.sendFile(path.join(__dirname,"public","index.html"));});
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
 initDatabase().then(()=>app.listen(PORT,()=>{
  console.log("IchaBot listening at "+APP_BASE_URL);
