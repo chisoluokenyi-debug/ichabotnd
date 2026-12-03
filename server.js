@@ -224,7 +224,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Request comment-management and private-reply permissions as well as Messenger access.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
- const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content"];
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
