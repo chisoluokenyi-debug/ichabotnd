@@ -196,8 +196,8 @@ async function processComment(v,page){
    const privateEventId="comment-private:"+page.page_id+":"+id;
    if(await claimEvent(privateEventId)){
     try{
-     const result=await graphPost(page,id+"/private_replies",{message:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})});
-     console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null});
+     const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
+     console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null,recipientId:result.recipient_id||null});
      await finishEvent(privateEventId,true);
     }catch(e){
      const x=e.response?.data?.error||{};
@@ -224,7 +224,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Request comment-management and private-reply permissions as well as Messenger access.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
- const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content"];
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
