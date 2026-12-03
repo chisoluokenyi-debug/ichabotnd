@@ -42,6 +42,36 @@ async function requirePaidSubscription(req,res,next){try{const sub=await subscri
 async function pageFor(req){const owner=req.session.userId||null,id=String(req.query.pageId||req.body?.pageId||"").trim();if(id){const configuredIds=configuredPageCredentials().map(p=>p.id);const allowed=await pool.query("SELECT page_id FROM facebook_pages WHERE page_id=$1 AND active=TRUE AND (owner_user_id=$2 OR owner_user_id IS NULL OR page_id=ANY($3::text[]))",[id,owner,configuredIds]);if(!allowed.rowCount)throw Object.assign(new Error("Selected Facebook Page is not connected to this account."),{status:404});return getPage(id);}const pages=await getPages(owner);return pages.length?getPage(pages[0].page_id):null;}
 const pageReady=p=>Boolean(p&&p.page_id&&p.accessToken);
 async function graphPost(page,endpoint,data){const r=await axios.post(GRAPH_BASE+"/"+endpoint,data,{params:{access_token:page.accessToken},timeout:20000});return r.data;}
+const PAGE_WEBHOOK_REFRESH_INTERVAL_MS=6*60*60*1000;
+let pageWebhookRefreshRunning=false;
+async function refreshPageWebhookSubscriptions(){
+ if(pageWebhookRefreshRunning)return;
+ pageWebhookRefreshRunning=true;
+ try{
+  const connectedPages=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE active=TRUE");
+  let refreshed=0,failed=0;
+  for(const savedPage of connectedPages.rows){
+   try{
+    const pageToken=decryptToken(savedPage.access_token_encrypted);
+    await axios.post(GRAPH_BASE+"/"+savedPage.page_id+"/subscribed_apps",{},{
+     params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:pageToken},
+     timeout:15000
+    });
+    refreshed++;
+    console.log("Page webhook subscriptions refreshed:",{pageId:savedPage.page_id,pageName:savedPage.page_name,fields:["messages","messaging_postbacks","feed"]});
+   }catch(e){
+    failed++;
+    const graphError=e.response?.data?.error||{};
+    console.error("Could not refresh Page webhook subscriptions:",{pageId:savedPage.page_id,pageName:savedPage.page_name,code:graphError.code||null,subcode:graphError.error_subcode||null,message:graphError.message||e.message});
+   }
+  }
+  console.log("Page webhook refresh cycle finished:",{connectedPages:connectedPages.rowCount,refreshed,failed});
+ }catch(e){
+  console.error("Page webhook refresh cycle failed:",e.message);
+ }finally{
+  pageWebhookRefreshRunning=false;
+ }
+}
 async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_users(id BIGSERIAL PRIMARY KEY,facebook_id TEXT UNIQUE NOT NULL,display_name TEXT,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE TABLE IF NOT EXISTS ichabot_owner(singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK(singleton=TRUE),facebook_id TEXT UNIQUE NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW())`);
@@ -102,21 +132,8 @@ async function initDatabase(){
  await pool.query(`CREATE TABLE IF NOT EXISTS processed_events(event_id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'processing',created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS contacts_activity_idx ON contacts(page_id,last_interaction)`);
  await pool.query(`CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts(status,scheduled_at)`);
- // Restore Page webhook subscriptions for every Facebook Login-connected Page after each restart.
- // This does not alter the Facebook Login flow or comment-reply handlers.
- const connectedPages=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE active=TRUE");
- for(const savedPage of connectedPages.rows){
-  try{
-   const pageToken=decryptToken(savedPage.access_token_encrypted);
-   await axios.post(GRAPH_BASE+"/"+savedPage.page_id+"/subscribed_apps",{},{
-    params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:pageToken},
-    timeout:15000
-   });
-   console.log("Page webhook subscriptions refreshed:",{pageId:savedPage.page_id,pageName:savedPage.page_name,fields:["messages","messaging_postbacks","feed"]});
-  }catch(e){
-   console.error("Could not refresh Page webhook subscriptions:",{pageId:savedPage.page_id,message:e.response?.data?.error?.message||e.message});
-  }
- }
+ // Restore subscriptions at startup; the same helper also runs on a recurring schedule.
+ await refreshPageWebhookSubscriptions();
  console.log("Multi-user database is ready.");
  console.log("IchaBot database is ready.");
 }
@@ -403,5 +420,11 @@ app.post("/webhook",(req,res)=>{
 app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
 app.get("/",(req,res)=>res.sendFile(path.join(__dirname,"public","index.html")));
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
-initDatabase().then(()=>app.listen(PORT,()=>{console.log("IchaBot listening at "+APP_BASE_URL);processDue();setInterval(processDue,15000);})).catch(e=>{console.error("IchaBot startup failed:",e);process.exit(1);});
+initDatabase().then(()=>app.listen(PORT,()=>{
+ console.log("IchaBot listening at "+APP_BASE_URL);
+ processDue();
+ setInterval(processDue,15000);
+ setInterval(()=>refreshPageWebhookSubscriptions(),PAGE_WEBHOOK_REFRESH_INTERVAL_MS);
+ console.log("Automatic Page webhook refresh scheduled every 6 hours.");
+})).catch(e=>{console.error("IchaBot startup failed:",e);process.exit(1);});
  async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed"){const value=change.value||{};try{await processComment(value,page);}catch(e){console.error("Comment event failed:",e.response?.data||e.message);}}}}}
