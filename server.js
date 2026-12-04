@@ -371,14 +371,16 @@ async function processComment(change,page){
   }
   const name=String(value.from?.name||"").trim();
   try{
-   const result=await graphPost(page,page.page_id+"/messages",{
-    recipient:{comment_id:id},
-    message:{text:personalizeMessage(settings.comment_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name})}
+   // Facebook private replies are sent through the comment's private_replies edge,
+   // not the Page Messenger messages edge with recipient.comment_id.
+   const result=await graphPost(page,id+"/private_replies",{
+    message:personalizeMessage(settings.comment_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name})
    });
-   console.log("Private comment reply sent:",{pageId:page.page_id,commentId:id,messageId:result.message_id||null});
+   console.log("Private comment reply sent:",{pageId:page.page_id,commentId:id,messageId:result.id||null});
    await finishEvent(eventId,true);
   }catch(e){
-   console.error("Private comment reply failed:",e.response?.data||e.message);
+   const graphError=e.response?.data?.error||{};
+   console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,httpStatus:e.response?.status||null,code:graphError.code||null,subcode:graphError.error_subcode||null,message:graphError.message||e.message});
    await finishEvent(eventId,false);
   }
  }catch(e){
