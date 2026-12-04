@@ -171,62 +171,6 @@ async function processMessage(event,page){
   if(eventId)await finishEvent(eventId,true);
  }catch(e){if(eventId)await finishEvent(eventId,false);throw e;}
 }
-async function processComment(v,page){
- if(!pageReady(page)||!v||v.item!=="comment"||v.verb!=="add")return;
- const id=String(v.comment_id||v.id||"");
- if(!id||(v.from&&String(v.from.id)===page.page_id))return;
- try{
-  const settings=await getSettings(page.page_id);
-  if(!settings||!settings.comment_enabled)return;
-  const name=String(v.from?.name||"").trim();
-  const firstName=name.split(/\s+/)[0]||"";
-  const names={first_name:firstName,full_name:name};
-  const publicMessage=String(settings.comment_public_reply||"").trim();
-  const privateMessage=String(settings.comment_private_reply||"").trim();
-
-  // Public replies and private Messenger replies are independent. A failure in
-  // one channel must not prevent the other channel from being attempted.
-  if(publicMessage){
-   const publicEventId="comment-public:"+page.page_id+":"+id;
-   if(await claimEvent(publicEventId)){
-    try{
-     const result=await axios.post(GRAPH_BASE+"/"+encodeURIComponent(id)+"/comments",
-      {message:personalizeMessage(publicMessage,names)},
-      {params:{access_token:page.accessToken},timeout:20000});
-     console.log("Public comment reply sent:",{pageId:page.page_id,commentId:id,replyId:result.data?.id||null});
-     await finishEvent(publicEventId,true);
-    }catch(e){
-     const x=e.response?.data?.error||{};
-     console.error("Public comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message,fbtraceId:x.fbtrace_id||null});
-     await finishEvent(publicEventId,false);
-    }
-   }
-  }
-
-  if(privateMessage){
-   const privateEventId="comment-private:"+page.page_id+":"+id;
-   if(await claimEvent(privateEventId)){
-    try{
-     // Do not gate the send on a separate can_reply_privately read. Meta can
-     // reject that read even when the private-replies edge is independently usable.
-     const result=await graphPost(page,page.page_id+"/messages",{
-      recipient:{comment_id:id},
-      messaging_type:"RESPONSE",
-      message:{text:personalizeMessage(privateMessage,names)}
-     });
-     console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result?.message_id||null,recipientId:result?.recipient_id||null});
-     await finishEvent(privateEventId,true);
-    }catch(e){
-     const x=e.response?.data?.error||{};
-     console.error("Private comment reply failed:",{pageId:page.page_id,commentId:id,code:x.code||null,subcode:x.error_subcode||null,type:x.type||null,message:x.message||e.message,errorUserTitle:x.error_user_title||null,errorUserMessage:x.error_user_msg||null,fbtraceId:x.fbtrace_id||null});
-     await finishEvent(privateEventId,false);
-    }
-   }
-  }
- }catch(e){
-  console.error("Comment automation failed:",{pageId:page.page_id,commentId:id,message:e.message});
- }
-}
 app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  if(!facebookLoginReady())return res.status(403).send("Facebook Login is not configured. Please check META_APP_ID, META_APP_SECRET, and APP_BASE_URL in Render.");
  const state=crypto.randomBytes(32).toString("hex");
