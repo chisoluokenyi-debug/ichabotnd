@@ -358,22 +358,32 @@ async function processBroadcastQueue(){
 }
 async function processComment(change,page){
  const value=change?.value||{};
- if(value.item!=="comment"||value.verb!=="add"||!value.comment_id||!pageReady(page))return;
- const commentId=String(value.comment_id),fromId=String(value.from?.id||"");
- if(fromId===String(page.page_id))return;
- const settings=await getSettings(page.page_id);
- if(!settings?.comment_enabled)return;
- const message=String(settings.comment_reply||"").trim();
- if(!message)return;
- const claimed=await pool.query("INSERT INTO processed_comments(page_id,comment_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING comment_id",[page.page_id,commentId]);
- if(!claimed.rowCount)return;
+ if(!pageReady(page)||value.item!=="comment"||value.verb!=="add")return;
+ const id=String(value.comment_id||value.id||"");
+ if(!id||(value.from&&String(value.from.id)===String(page.page_id)))return;
+ const eventId="comment:"+page.page_id+":"+id;
+ if(!(await claimEvent(eventId)))return;
  try{
-  await graphPost(page,commentId+"/comments",{message});
-  console.log("Automatic public comment reply sent:",{pageId:page.page_id,commentId});
+  const settings=await getSettings(page.page_id);
+  if(!settings||!settings.comment_enabled||!settings.comment_reply){
+   await finishEvent(eventId,true);
+   return;
+  }
+  const name=String(value.from?.name||"").trim();
+  try{
+   const result=await graphPost(page,page.page_id+"/messages",{
+    recipient:{comment_id:id},
+    message:{text:personalizeMessage(settings.comment_reply,{first_name:name.split(/\\s+/)[0]||"",full_name:name})}
+   });
+   console.log("Private comment reply sent:",{pageId:page.page_id,commentId:id,messageId:result.message_id||null});
+   await finishEvent(eventId,true);
+  }catch(e){
+   console.error("Private comment reply failed:",e.response?.data||e.message);
+   await finishEvent(eventId,false);
+  }
  }catch(e){
-  await pool.query("DELETE FROM processed_comments WHERE page_id=$1 AND comment_id=$2",[page.page_id,commentId]);
-  const x=e.response?.data?.error||{};
-  console.error("Automatic comment reply failed:",{pageId:page.page_id,commentId,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
+  await finishEvent(eventId,false);
+  throw e;
  }
 }
 async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed"){try{await processComment(change,page);}catch(e){console.error("Comment webhook processing failed:",e.response?.data||e.message);}}}}}
