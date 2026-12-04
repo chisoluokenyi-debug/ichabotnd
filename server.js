@@ -108,6 +108,8 @@ async function initDatabase(){
    console.log("Subscribed IchaBot to Page webhooks:",configured.id);
   }catch(e){console.error("Could not verify or connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
  }
+ await pool.query("DROP TABLE IF EXISTS broadcast_recipients CASCADE");
+ await pool.query("DROP TABLE IF EXISTS broadcasts CASCADE");
  await pool.query(`CREATE TABLE IF NOT EXISTS saved_messages(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS saved_messages_page_idx ON saved_messages(page_id,updated_at DESC)`);
  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS default_reply_mode TEXT NOT NULL DEFAULT 'always'`);
@@ -120,20 +122,8 @@ async function initDatabase(){
  await pool.query(`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS first_name TEXT`);
  await pool.query(`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS middle_name TEXT`);
  await pool.query(`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS last_name TEXT`);
- await pool.query(`CREATE TABLE IF NOT EXISTS broadcasts(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,message TEXT NOT NULL,scheduled_at TIMESTAMPTZ,status TEXT NOT NULL DEFAULT 'scheduled',sent_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,eligible_count INTEGER NOT NULL DEFAULT 0,locked_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),completed_at TIMESTAMPTZ)`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS eligible_count INTEGER NOT NULL DEFAULT 0`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS error_message TEXT`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS sent_count INTEGER NOT NULL DEFAULT 0`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS failed_count INTEGER NOT NULL DEFAULT 0`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ`);
- await pool.query(`ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ`);
- await pool.query("ALTER TABLE broadcasts ADD COLUMN IF NOT EXISTS audience_snapshotted BOOLEAN NOT NULL DEFAULT FALSE");
- await pool.query("CREATE TABLE IF NOT EXISTS broadcast_recipients(broadcast_id BIGINT NOT NULL REFERENCES broadcasts(id) ON DELETE CASCADE,psid TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error_message TEXT,sent_at TIMESTAMPTZ,PRIMARY KEY(broadcast_id,psid))");
- await pool.query("CREATE INDEX IF NOT EXISTS broadcast_recipients_pending_idx ON broadcast_recipients(broadcast_id,status)");
  await pool.query(`CREATE TABLE IF NOT EXISTS processed_events(event_id TEXT PRIMARY KEY,status TEXT NOT NULL DEFAULT 'processing',created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS contacts_activity_idx ON contacts(page_id,last_interaction)`);
- await pool.query(`CREATE INDEX IF NOT EXISTS broadcasts_due_idx ON broadcasts(status,scheduled_at)`);
  // Restore subscriptions at startup; the same helper also runs on a recurring schedule.
  await refreshPageWebhookSubscriptions();
  console.log("Multi-user database is ready.");
@@ -339,116 +329,6 @@ app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(a
 app.delete("/api/saved-messages/:id",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query("DELETE FROM saved_messages WHERE id=$1 AND page_id=$2 RETURNING id",[Number(req.params.id),p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});res.json({success:true});}));
 app.get("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const s=await getSettings(p.page_id);res.json({...s,comment_reply:s.comment_private_reply});}));
 app.post("/api/settings",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),c=String(req.body.comment_reply||"").trim(),cp=String(req.body.comment_public_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d,c,cp].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query(`INSERT INTO settings(page_id,welcome_enabled,welcome_message,default_enabled,default_reply,default_reply_mode,comment_enabled,comment_private_reply,comment_public_reply,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW()) ON CONFLICT(page_id) DO UPDATE SET welcome_enabled=EXCLUDED.welcome_enabled,welcome_message=EXCLUDED.welcome_message,default_enabled=EXCLUDED.default_enabled,default_reply=EXCLUDED.default_reply,default_reply_mode=EXCLUDED.default_reply_mode,comment_enabled=EXCLUDED.comment_enabled,comment_private_reply=EXCLUDED.comment_private_reply,comment_public_reply=EXCLUDED.comment_public_reply,updated_at=NOW()`,[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,c,cp]);res.json({success:true,message:"Private comment reply settings saved."});}));
-function broadcastError(e){const x=e.response?.data?.error||{},code=Number(x.code||0),sub=Number(x.error_subcode||0),raw=String(x.error_user_msg||x.message||e.message||"Unknown Facebook delivery error");if(sub===1893063)return "Meta temporarily restricted this Facebook Page from sending messages (error 1893063). The broadcast is paused. Check the Page Support Inbox and Account Quality; resume only after Meta lifts the restriction.";if(/temporarily restricted from sending messages|messaging feature.*restricted|messaging.*temporarily restricted/i.test(raw))return "Meta returned a Page-level messaging restriction. The campaign was paused to protect the Page. Verify the restriction in Meta Account Quality before resuming.";if(code===190&&sub===463)return "Facebook Page access token has expired. Reconnect this Page using Continue with Facebook to obtain a fresh token.";if(code===190)return "Facebook rejected the Page access token. Reconnect this Page using Continue with Facebook.";return raw.slice(0,1000);}
-const BROADCAST_DELAY_MS=1000;
-function shouldStopBroadcast(e){const x=e.response?.data?.error||{},c=Number(x.code||0),sub=Number(x.error_subcode||0),raw=String(x.error_user_msg||x.message||e.message||"");if(sub===1893063)return true;const pageRestriction=/temporarily restricted from sending messages|messaging feature.*restricted|messaging.*temporarily restricted/i.test(raw);const pagePermissionFailure=c===200&&/missing permissions|permission.*denied|does not have permission/i.test(raw);return pageRestriction||[190,4,17,32,613].includes(c)||pagePermissionFailure||sub===2446079||c===80001;}
-async function snapshotBroadcast(job){
- const check=await pool.query("SELECT audience_snapshotted FROM broadcasts WHERE id=$1",[job.id]);
- if(check.rows[0]?.audience_snapshotted)return;
- await pool.query("INSERT INTO broadcast_recipients(broadcast_id,psid) SELECT $1,psid FROM contacts WHERE page_id=$2 AND last_interaction>NOW()-INTERVAL '24 hours' ORDER BY last_interaction DESC ON CONFLICT(broadcast_id,psid) DO NOTHING",[job.id,job.page_id]);
- await pool.query("UPDATE broadcasts SET audience_snapshotted=TRUE,eligible_count=(SELECT COUNT(*)::int FROM broadcast_recipients WHERE broadcast_id=$1) WHERE id=$1",[job.id]);
-}
-async function sendBroadcastBatch(job,page){
- // Broadcast access is free; Meta delivery eligibility and rate limits still apply.
- await snapshotBroadcast(job);
- const pending=await pool.query("SELECT psid FROM broadcast_recipients WHERE broadcast_id=$1 AND status='pending' ORDER BY psid",[job.id]);
- let sent=0,failed=0,firstError="",paused=false;
- for(let i=0;i<pending.rows.length;i++){
-  const psid=pending.rows[i].psid;
-  try{
-   await sendMessage(page,psid,job.message);
-   await pool.query("UPDATE broadcast_recipients SET status='sent',sent_at=NOW(),error_message=NULL WHERE broadcast_id=$1 AND psid=$2",[job.id,psid]);
-   sent++;
-  }catch(e){
-   const detail=broadcastError(e);
-   firstError=firstError||detail;
-   const stopCampaign=shouldStopBroadcast(e);
-   await pool.query("UPDATE broadcast_recipients SET status=$3,error_message=$4 WHERE broadcast_id=$1 AND psid=$2",[job.id,psid,stopCampaign?"pending":"failed",detail]);
-   if(stopCampaign){
-    // Earlier builds incorrectly classified Page-wide 1893063 restrictions as single-recipient failures.
-    // Restore those recipients to pending so they can be retried only after the Page restriction is lifted.
-    if(Number(e.response?.data?.error?.error_subcode||0)===1893063){
-     await pool.query("UPDATE broadcast_recipients SET status='pending',error_message=NULL WHERE broadcast_id=$1 AND status='failed' AND error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%'",[job.id]);
-    }
-    paused=true;break;
-   }
-   failed++;
-   console.error("Broadcast recipient failed:",{broadcastId:job.id,code:e.response?.data?.error?.code||null,subcode:e.response?.data?.error?.error_subcode||null,message:detail});
-  }
-  if(i<pending.rows.length-1&&!paused)await new Promise(resolve=>setTimeout(resolve,BROADCAST_DELAY_MS));
- }
- const counts=await pool.query("SELECT COUNT(*)::int AS eligible,COUNT(*) FILTER(WHERE status='sent')::int AS sent,COUNT(*) FILTER(WHERE status='failed')::int AS failed,COUNT(*) FILTER(WHERE status='pending')::int AS remaining FROM broadcast_recipients WHERE broadcast_id=$1",[job.id]);
- return{sent:Number(counts.rows[0].sent||0),failed:Number(counts.rows[0].failed||0),eligible:Number(counts.rows[0].eligible||0),remaining:Number(counts.rows[0].remaining||0),errorMessage:paused?"Broadcast paused automatically after a Facebook permission, policy, token, or rate-limit error. "+firstError:firstError,paused};
-}
-app.post("/api/broadcasts",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{
- const p=await pageFor(req);
- if(!pageReady(p))return res.status(503).json({error:"Connect a Page first."});
- const message=String(req.body.message||"").trim();
- if(!message||message.length>2000)return res.status(400).json({error:"Enter a message up to 2,000 characters."});
- let at=null;
- if(req.body.scheduledAt){at=new Date(req.body.scheduledAt);if(Number.isNaN(at.getTime())||at.getTime()<=Date.now())return res.status(400).json({error:"Choose a valid future date and time."});}
- const created=await pool.query("INSERT INTO broadcasts(page_id,message,scheduled_at,status) VALUES($1,$2,$3,'scheduled') RETURNING *",[p.page_id,message,at||new Date()]);
- res.json({success:true,message:at?"Broadcast scheduled.":"Broadcast queued for all eligible contacts, with no fixed recipient cap. Delivery continues automatically until all eligible recipients are processed; Meta messaging eligibility and rate limits apply.",broadcast:created.rows[0]});
-}));
-app.get("/api/broadcasts",requireAdmin,asyncRoute(async(req,res)=>{
- const p=await pageFor(req);
- if(!p)return res.json([]);
- const r=await pool.query("SELECT id,message,scheduled_at,status,sent_count,failed_count,eligible_count,error_message,created_at,completed_at,(SELECT COUNT(*)::int FROM broadcast_recipients br WHERE br.broadcast_id=broadcasts.id AND br.status='pending') AS pending_count FROM broadcasts WHERE page_id=$1 ORDER BY created_at DESC LIMIT 50",[p.page_id]);
- res.json(r.rows);
-}));
-app.post("/api/broadcasts/:id/resume",requireAdmin,asyncRoute(async(req,res)=>{
- const p=await pageFor(req);
- if(!pageReady(p))return res.status(503).json({error:"Connect a Page first."});
- const id=Number(req.params.id);
- if(!Number.isSafeInteger(id)||id<1)return res.status(400).json({error:"Invalid broadcast ID."});
- const job=await pool.query("SELECT id,status FROM broadcasts WHERE id=$1 AND page_id=$2",[id,p.page_id]);
- if(!job.rowCount)return res.status(404).json({error:"Broadcast not found for this Page."});
- if(job.rows[0].status!=="paused")return res.status(409).json({error:"Only a paused broadcast can be resumed."});
- const pending=await pool.query("SELECT COUNT(*)::int AS count FROM broadcast_recipients WHERE broadcast_id=$1 AND status='pending'",[id]);
- if(!Number(pending.rows[0].count))return res.status(409).json({error:"This broadcast has no pending recipients left."});
- // Check that the saved Page token still resolves to this Page. Meta still decides
- // whether messaging is permitted; any delivery restriction will pause the campaign again.
- try{
-  const check=await axios.get(GRAPH_BASE+"/"+encodeURIComponent(p.page_id),{params:{fields:"id",access_token:p.accessToken},timeout:15000});
-  if(String(check.data?.id||"")!==String(p.page_id))throw new Error("The connected Page token did not match this Page.");
- }catch(e){
-  return res.status(409).json({error:"Facebook could not validate this Page token. Reconnect the Page with Facebook Login before resuming."});
- }
- await pool.query("UPDATE broadcasts SET status='scheduled',scheduled_at=NOW(),completed_at=NULL,locked_at=NULL,error_message=NULL WHERE id=$1 AND page_id=$2 AND status='paused'",[id,p.page_id]);
- res.json({success:true,message:"Broadcast resumed for its remaining pending recipients. Meta messaging eligibility and restrictions still apply."});
-}));
-let workerRunning=false;
-async function processDue(){
- if(workerRunning)return;
- workerRunning=true;
- try{
-  // Pause affected campaigns BEFORE clearing old recipient errors; otherwise the evidence is erased before the pause query can find it.
-  await pool.query("UPDATE broadcasts b SET status='paused',locked_at=NULL,completed_at=NOW(),error_message='Meta temporarily restricted this Facebook Page from sending messages (error 1893063). Check the Page Support Inbox and Account Quality; resume only after Meta lifts the restriction.' WHERE b.status IN ('sending','scheduled','partial') AND EXISTS(SELECT 1 FROM broadcast_recipients br WHERE br.broadcast_id=b.id AND br.status='failed' AND br.error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%')");
-  await pool.query("UPDATE broadcast_recipients br SET status='pending',error_message=NULL FROM broadcasts b WHERE br.broadcast_id=b.id AND b.status='paused' AND b.error_message LIKE '%error 1893063%' AND br.status='failed' AND br.error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%'");
-  await pool.query("UPDATE broadcasts SET status='scheduled',locked_at=NULL WHERE status='sending' AND locked_at<NOW()-INTERVAL '10 minutes'");
-  for(let i=0;i<5;i++){
-   const client=await pool.connect();let job=null;
-   try{
-    await client.query("BEGIN");
-    const r=await client.query("WITH next_job AS(SELECT id FROM broadcasts WHERE status='scheduled' AND scheduled_at<=NOW() ORDER BY scheduled_at FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE broadcasts b SET status='sending',locked_at=NOW() FROM next_job WHERE b.id=next_job.id RETURNING b.*");
-    job=r.rows[0]||null;await client.query("COMMIT");
-   }catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}
-   if(!job)break;
-   const p=await getPage(job.page_id);
-   if(!p){await pool.query("UPDATE broadcasts SET status='failed',error_message='Connected Facebook Page not found.',completed_at=NOW(),locked_at=NULL WHERE id=$1",[job.id]);continue;}
-   try{
-    const x=await sendBroadcastBatch(job,p);
-    const status=x.paused?"paused":x.remaining>0?"scheduled":x.failed>0?"partial":"completed";
-    await pool.query("UPDATE broadcasts SET status=$1,sent_count=$2,failed_count=$3,eligible_count=$4,error_message=$5,completed_at=CASE WHEN $1 IN ('completed','partial','paused') THEN NOW() ELSE NULL END,locked_at=NULL,scheduled_at=CASE WHEN $1='scheduled' THEN NOW()+INTERVAL '5 seconds' ELSE scheduled_at END WHERE id=$6",[status,x.sent,x.failed,x.eligible,x.errorMessage||null,job.id]);
-   }catch(e){
-    const detail=broadcastError(e);
-    console.error("Broadcast campaign paused:",{broadcastId:job.id,message:detail});
-    await pool.query("UPDATE broadcasts SET status='paused',error_message=$1,completed_at=NOW(),locked_at=NULL WHERE id=$2",[detail,job.id]);
-   }
-  }
- }catch(e){console.error("Broadcast worker error:",e.message);}
- finally{workerRunning=false;}
-}
 app.get("/webhook",(req,res)=>{const mode=req.query["hub.mode"],token=req.query["hub.verify_token"],challenge=req.query["hub.challenge"];if(mode==="subscribe"&&VERIFY_TOKEN&&safeEqual(token,VERIFY_TOKEN))return res.status(200).send(challenge);res.sendStatus(403);});
 app.post("/webhook",(req,res)=>{
  const sig=req.headers["x-hub-signature-256"];
@@ -467,8 +347,8 @@ app.use("/api",(req,res)=>res.status(404).json({error:"API endpoint not found. P
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
 initDatabase().then(()=>app.listen(PORT,()=>{
  console.log("IchaBot listening at "+APP_BASE_URL);
- processDue();
- setInterval(processDue,15000);
+ 
+ 
  setInterval(()=>refreshPageWebhookSubscriptions(),PAGE_WEBHOOK_REFRESH_INTERVAL_MS);
  console.log("Automatic Page webhook refresh scheduled every 6 hours.");
 })).catch(e=>{console.error("IchaBot startup failed:",e);process.exit(1);});
