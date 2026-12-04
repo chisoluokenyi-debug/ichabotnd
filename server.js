@@ -214,7 +214,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
   console.error("Meta app Admin verification failed:",{code:g.code||null,subcode:g.error_subcode||null,type:g.type||null,message:g.message||error.message});
   return res.status(502).send("IchaBot could not verify this account's Meta Developer Admin role. Please try again later.");
  }
- const isMetaAdmin=roleRows.some(item=>String(item.user||"")===facebookId&&String(item.role||"").toLowerCase()==="administrators");
+ const isMetaAdmin=roleRows.some(item=>{const roleUser=item?.user&&typeof item.user==="object"?item.user.id:item?.user;return String(roleUser||item?.user_id||"")===facebookId&&String(item?.role||"").toLowerCase()==="administrators";});
  if(!isMetaAdmin)return res.status(403).send("Access denied. This Facebook account must have the Admin role in the IchaBot Meta Developer app.");
  const user=await pool.query("INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id",[facebookId,String(profile.name||"Facebook Admin")]);
  let pageList={data:{data:[]}};
