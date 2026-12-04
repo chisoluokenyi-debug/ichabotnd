@@ -239,7 +239,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
  const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content","read_page_mailboxes"];
- const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(","),auth_type:"rerequest"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
