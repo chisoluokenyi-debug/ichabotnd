@@ -55,7 +55,7 @@ async function refreshPageWebhookSubscriptions(){
    try{
     const pageToken=decryptToken(savedPage.access_token_encrypted);
     await axios.post(GRAPH_BASE+"/"+savedPage.page_id+"/subscribed_apps",{},{
-     params:{subscribed_fields:"messages,messaging_postbacks",access_token:pageToken},
+     params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:pageToken},
      timeout:15000
     });
     refreshed++;
@@ -108,10 +108,9 @@ async function initDatabase(){
    console.log("Subscribed IchaBot to Page webhooks:",configured.id);
   }catch(e){console.error("Could not verify or connect Render Page credentials for "+configured.id+":",e.response?.data?.error?.message||e.message);}
  }
- await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_enabled");
- await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_reply");
- await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_public_reply");
- await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_private_reply");
+ await pool.query("ALTER TABLE settings ADD COLUMN IF NOT EXISTS comment_enabled BOOLEAN NOT NULL DEFAULT FALSE");
+ await pool.query("ALTER TABLE settings ADD COLUMN IF NOT EXISTS comment_reply TEXT NOT NULL DEFAULT 'Thanks for your comment! Send us a message if you need help.'");
+ await pool.query("CREATE TABLE IF NOT EXISTS processed_comments(page_id TEXT NOT NULL,comment_id TEXT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(page_id,comment_id))");
  await pool.query("DROP TABLE IF EXISTS broadcasts CASCADE");
  await pool.query(`CREATE TABLE IF NOT EXISTS saved_messages(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS saved_messages_page_idx ON saved_messages(page_id,updated_at DESC)`);
@@ -190,7 +189,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Request the permissions needed for Messenger automation.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
- const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content"];
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(","),auth_type:"rerequest"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
@@ -224,7 +223,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  let connected=0;for(const item of pageList.data.data||[]){if(!item.id||!item.access_token)continue;
   // Inspect the exact Page token used by Messenger sends.
   try{const tokenCheck=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:item.access_token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});const tokenInfo=tokenCheck.data?.data||{},pageScopes=Array.isArray(tokenInfo.scopes)?tokenInfo.scopes:[];console.log("Connected Page token diagnostic:",{pageId:String(item.id),valid:tokenInfo.is_valid===true,scopes:pageScopes});}catch(debugError){const debugGraphError=debugError.response?.data?.error||{};console.warn("Connected Page token diagnostic unavailable:",{pageId:String(item.id),code:debugGraphError.code||null,message:debugGraphError.message||debugError.message});}
-  await pool.query("DELETE FROM facebook_page_exclusions WHERE page_id=$1 AND owner_user_id=$2",[String(item.id),user.rows[0].id]);const tasks=Array.isArray(item.tasks)?item.tasks:[];const canManage=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canManage){console.warn("Facebook Page skipped: the logged-in Facebook user needs Page management or messaging access.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
+  await pool.query("DELETE FROM facebook_page_exclusions WHERE page_id=$1 AND owner_user_id=$2",[String(item.id),user.rows[0].id]);const tasks=Array.isArray(item.tasks)?item.tasks:[];const canManage=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canManage){console.warn("Facebook Page skipped: the logged-in Facebook user needs Page management or messaging access.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
  const existingOwnedPages=await pool.query("SELECT COUNT(*)::int AS count FROM facebook_pages WHERE owner_user_id=$1 AND active=TRUE",[user.rows[0].id]);
  if(!connected&&Number(existingOwnedPages.rows[0]?.count||0)===0)return res.status(400).send("Facebook login succeeded, but no eligible Page was returned and this owner account has no previously connected Pages. Check your Page access and approve the requested permissions.");
  req.session.regenerate(err=>{if(err)return res.status(500).send("Could not start secure session.");req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;req.session.save(e=>e?res.status(500).send("Could not save your login session."):res.redirect("/"));});
@@ -278,7 +277,7 @@ app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(a
 }));
 app.delete("/api/saved-messages/:id",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query("DELETE FROM saved_messages WHERE id=$1 AND page_id=$2 RETURNING id",[Number(req.params.id),p.page_id]);if(!r.rowCount)return res.status(404).json({error:"Saved message not found."});res.json({success:true});}));
 app.get("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const s=await getSettings(p.page_id);res.json(s);}));
-app.post("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always";if([w,d].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query("UPDATE settings SET welcome_enabled=$2,welcome_message=$3,default_enabled=$4,default_reply=$5,default_reply_mode=$6,updated_at=NOW() WHERE page_id=$1",[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode]);res.json({success:true,message:"Welcome and default reply settings saved."});}));
+app.post("/api/settings",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const w=String(req.body.welcome_message||"").trim(),d=String(req.body.default_reply||"").trim(),mode=req.body.default_reply_mode==="once"?"once":"always",cr=String(req.body.comment_reply||"").trim();if([w,d,cr].some(x=>x.length>2000))return res.status(400).json({error:"Replies must be 2,000 characters or less."});await pool.query("UPDATE settings SET welcome_enabled=$2,welcome_message=$3,default_enabled=$4,default_reply=$5,default_reply_mode=$6,comment_enabled=$7,comment_reply=$8,updated_at=NOW() WHERE page_id=$1",[p.page_id,req.body.welcome_enabled===true,w,req.body.default_enabled===true,d,mode,req.body.comment_enabled===true,cr]);res.json({success:true,message:"Automatic reply settings saved."});}));
 app.get("/webhook",(req,res)=>{const mode=req.query["hub.mode"],token=req.query["hub.verify_token"],challenge=req.query["hub.challenge"];if(mode==="subscribe"&&VERIFY_TOKEN&&safeEqual(token,VERIFY_TOKEN))return res.status(200).send(challenge);res.sendStatus(403);});
 app.post("/webhook",(req,res)=>{
  const sig=req.headers["x-hub-signature-256"];
@@ -323,4 +322,24 @@ async function processBroadcastQueue(){
  }catch(e){console.error("Broadcast queue worker failed:",e.message);}
  finally{broadcastWorkerRunning=false;}
 }
-async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}}}
+async function processComment(change,page){
+ const value=change?.value||{};
+ if(value.item!=="comment"||value.verb!=="add"||!value.comment_id||!pageReady(page))return;
+ const commentId=String(value.comment_id),fromId=String(value.from?.id||"");
+ if(fromId===String(page.page_id))return;
+ const settings=await getSettings(page.page_id);
+ if(!settings?.comment_enabled)return;
+ const message=String(settings.comment_reply||"").trim();
+ if(!message)return;
+ const claimed=await pool.query("INSERT INTO processed_comments(page_id,comment_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING comment_id",[page.page_id,commentId]);
+ if(!claimed.rowCount)return;
+ try{
+  await graphPost(page,commentId+"/comments",{message});
+  console.log("Automatic public comment reply sent:",{pageId:page.page_id,commentId});
+ }catch(e){
+  await pool.query("DELETE FROM processed_comments WHERE page_id=$1 AND comment_id=$2",[page.page_id,commentId]);
+  const x=e.response?.data?.error||{};
+  console.error("Automatic comment reply failed:",{pageId:page.page_id,commentId,code:x.code||null,subcode:x.error_subcode||null,message:x.message||e.message});
+ }
+}
+async function processPayload(payload){for(const entry of(Array.isArray(payload?.entry)?payload.entry:[])){const page=await getPage(String(entry.id||""));if(!page){console.warn("Webhook Page not connected:",String(entry.id||""));continue;}for(const event of entry.messaging||[]){try{await processMessage(event,page);}catch(e){console.error("Messenger event failed:",e.response?.data||e.message);}}for(const change of entry.changes||[]){if(change.field==="feed"){try{await processComment(change,page);}catch(e){console.error("Comment webhook processing failed:",e.response?.data||e.message);}}}}}
