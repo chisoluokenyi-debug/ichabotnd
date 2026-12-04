@@ -252,6 +252,8 @@ app.post("/api/pages",requireAdmin,(req,res)=>res.status(403).json({error:"Page 
 app.delete("/api/pages/:id",requireAdmin,asyncRoute(async(req,res)=>{const id=String(req.params.id||"").trim();if(!id)return res.status(400).json({error:"Invalid Page ID."});const found=await pool.query("SELECT page_id,page_name,access_token_encrypted FROM facebook_pages WHERE page_id=$1 AND owner_user_id=$2 AND active=TRUE",[id,req.session.userId]);if(!found.rowCount)return res.status(404).json({error:"That Facebook Page is not connected to your account."});const row=found.rows[0];await pool.query("INSERT INTO facebook_page_exclusions(page_id,page_name,owner_user_id) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,owner_user_id=EXCLUDED.owner_user_id",[row.page_id,row.page_name,req.session.userId]);try{await axios.delete(GRAPH_BASE+"/"+encodeURIComponent(id)+"/subscribed_apps",{params:{access_token:decryptToken(row.access_token_encrypted)},timeout:15000});}catch(e){const x=e.response?.data?.error||{};console.warn("Facebook Page webhook unsubscribe did not complete:",{pageId:id,code:x.code||null,message:x.message||e.message});}await pool.query("UPDATE facebook_pages SET active=FALSE,updated_at=NOW() WHERE page_id=$1 AND owner_user_id=$2",[id,req.session.userId]);res.json({success:true,message:"Facebook Page disconnected. Other connected Pages and Facebook Login were left unchanged."});}));
 app.get("/api/audience/export.csv",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT psid,first_name,middle_name,last_name,last_interaction,created_at FROM contacts WHERE page_id=$1 ORDER BY last_interaction DESC`,[p.page_id]);const rows=[["page_id","page_scoped_messenger_id","first_name","middle_name","last_name","last_interaction","first_seen"],...r.rows.map(x=>[p.page_id,x.psid,x.first_name,x.middle_name,x.last_name,x.last_interaction?.toISOString?.()||"",x.created_at?.toISOString?.()||""])];res.setHeader("Content-Type","text/csv; charset=utf-8");res.setHeader("Content-Disposition",'attachment; filename="ichabot-page-subscribers.csv"');res.send(rows.map(row=>row.map(csvCell).join(",")).join("\r\n"));}));
 
+app.get("/api/broadcasts",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const q=await pool.query("SELECT id,message,status,scheduled_at,total_count,sent_count,failed_count,skipped_count,created_at FROM broadcast_jobs WHERE page_id=$1 ORDER BY created_at DESC LIMIT 30",[p.page_id]);res.json(q.rows);}));
+app.post("/api/broadcasts",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const message=String(req.body.message||"").trim();const when=req.body.scheduled_at?new Date(req.body.scheduled_at):new Date();if(!message)return res.status(400).json({error:"Write a broadcast message first."});if(message.length>2000)return res.status(400).json({error:"Broadcast messages must be 2,000 characters or less."});if(Number.isNaN(when.getTime())||when.getTime()<Date.now()-60000)return res.status(400).json({error:"Choose a valid future schedule time."});const job=await pool.query("INSERT INTO broadcast_jobs(page_id,message,scheduled_at,status) VALUES($1,$2,$3,$4) RETURNING id,message,status,scheduled_at",[p.page_id,message,when,when.getTime()>Date.now()?"scheduled":"queued"]);const queued=await pool.query("INSERT INTO broadcast_recipients(job_id,psid,status) SELECT $1,psid,'pending' FROM contacts WHERE page_id=$2 AND last_interaction>=NOW()-INTERVAL '24 hours' ON CONFLICT(job_id,psid) DO NOTHING",[job.rows[0].id,p.page_id]);if(!queued.rowCount){await pool.query("DELETE FROM broadcast_jobs WHERE id=$1",[job.rows[0].id]);return res.status(400).json({error:"No contacts are currently eligible under Meta's 24-hour messaging window."});}await pool.query("UPDATE broadcast_jobs SET total_count=$2 WHERE id=$1",[job.rows[0].id,queued.rowCount]);res.status(201).json({success:true,broadcast:{...job.rows[0],total_count:queued.rowCount},message:(when.getTime()>Date.now()?"Broadcast scheduled":"Broadcast queued")+" for "+queued.rowCount+" contacts. Eligibility will be checked again at send time."});}));
 app.get("/api/audience",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE last_interaction>NOW()-INTERVAL '24 hours')::int AS eligible FROM contacts WHERE page_id=$1`,[p.page_id]);res.json({total:Number(r.rows[0].total||0),eligible:Number(r.rows[0].eligible||0),windowHours:24});}));
 
 // Saved-message management. Historical comment recovery has been removed.
@@ -296,9 +298,41 @@ initDatabase().then(()=>app.listen(PORT,()=>{
  
  
  setInterval(()=>refreshPageWebhookSubscriptions(),PAGE_WEBHOOK_REFRESH_INTERVAL_MS);
+ setInterval(()=>processBroadcastQueue(),1500);
  console.log("Automatic Page webhook refresh scheduled every 6 hours.");
 })).catch(e=>{console.error("IchaBot startup failed:",e);process.exit(1);});
  
+let broadcastWorkerRunning=false;
+async function processBroadcastQueue(){
+ if(broadcastWorkerRunning)return;
+ broadcastWorkerRunning=true;
+ try{
+  const found=await pool.query("SELECT id,page_id,message FROM broadcast_jobs WHERE status IN ('queued','scheduled','sending') AND scheduled_at<=NOW() ORDER BY scheduled_at,id LIMIT 1");
+  if(!found.rowCount)return;
+  const job=found.rows[0];
+  await pool.query("UPDATE broadcast_jobs SET status='sending',updated_at=NOW() WHERE id=$1",[job.id]);
+  const recipient=await pool.query("SELECT id,psid FROM broadcast_recipients WHERE job_id=$1 AND status='pending' ORDER BY id LIMIT 1",[job.id]);
+  if(!recipient.rowCount){await pool.query("UPDATE broadcast_jobs SET status='completed',updated_at=NOW() WHERE id=$1",[job.id]);return;}
+  const item=recipient.rows[0];
+  const eligibility=await pool.query("SELECT 1 FROM contacts WHERE page_id=$1 AND psid=$2 AND last_interaction>=NOW()-INTERVAL '24 hours'",[job.page_id,item.psid]);
+  if(!eligibility.rowCount){await pool.query("UPDATE broadcast_recipients SET status='skipped',error='Outside Meta 24-hour messaging window',updated_at=NOW() WHERE id=$1",[item.id]);await pool.query("UPDATE broadcast_jobs SET skipped_count=skipped_count+1,updated_at=NOW() WHERE id=$1",[job.id]);return;}
+  try{
+   const page=await getPage(job.page_id);
+   if(!pageReady(page))throw new Error("Facebook Page is no longer connected.");
+   await sendMessage(page,item.psid,job.message);
+   await pool.query("UPDATE broadcast_recipients SET status='sent',updated_at=NOW() WHERE id=$1",[item.id]);
+   await pool.query("UPDATE broadcast_jobs SET sent_count=sent_count+1,updated_at=NOW() WHERE id=$1",[job.id]);
+  }catch(e){
+   const x=e.response?.data?.error||{};
+   const details={httpStatus:e.response?.status||null,code:x.code??null,subcode:x.error_subcode??null,type:x.type??null,isTransient:x.is_transient??null,fbtraceId:x.fbtrace_id??null,message:x.message||e.message||"Delivery failed"};
+   const diagnostic=String([details.message,details.httpStatus?"HTTP "+details.httpStatus:"",details.code!==null?"Meta code "+details.code:"",details.subcode!==null?"Meta subcode "+details.subcode:"",details.type||""].filter(Boolean).join(" | ")).slice(0,500);
+   await pool.query("UPDATE broadcast_recipients SET status='failed',error=$2,updated_at=NOW() WHERE id=$1",[item.id,diagnostic]);
+   await pool.query("UPDATE broadcast_jobs SET failed_count=failed_count+1,updated_at=NOW() WHERE id=$1",[job.id]);
+   console.error("Broadcast delivery failed:",{jobId:job.id,recipientId:item.id,...details});
+  }
+ }catch(e){console.error("Broadcast queue worker failed:",e.message);}
+ finally{broadcastWorkerRunning=false;}
+}
 async function processComment(change,page){
  const value=change?.value||{};
  if(value.item!=="comment"||value.verb!=="add"||!value.comment_id||!pageReady(page))return;
