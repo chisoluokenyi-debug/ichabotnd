@@ -9,13 +9,12 @@ function configuredPageCredentials(){
 }
 const PLATFORM_ADMIN_PASSWORD=process.env.PLATFORM_ADMIN_PASSWORD||"";
 const FREE_SUBSCRIBER_LIMIT=null; // IchaBot is temporarily free with no in-app subscriber cap.
-const APP_SECRET=process.env.META_APP_SECRET||"",VERIFY_TOKEN=process.env.META_WEBHOOK_VERIFY_TOKEN||"",ADMIN_PASSWORD=process.env.ADMIN_PASSWORD||"",SESSION_SECRET=process.env.SESSION_SECRET||"",META_APP_ID=String(process.env.META_APP_ID||"").trim();
+const APP_SECRET=process.env.META_APP_SECRET||"",VERIFY_TOKEN=process.env.META_WEBHOOK_VERIFY_TOKEN||"",SESSION_SECRET=process.env.SESSION_SECRET||"",META_APP_ID=String(process.env.META_APP_ID||"").trim();
 const APP_BASE_URL=(process.env.APP_BASE_URL||process.env.RENDER_EXTERNAL_URL||"https://ichabotnd.onrender.com").replace(/\/+$/,"");
 if(!process.env.DATABASE_URL)throw new Error("DATABASE_URL is missing.");
 if(SESSION_SECRET.length<32)throw new Error("SESSION_SECRET must be at least 32 characters.");
 if(!APP_SECRET)console.warn("META_APP_SECRET is not configured.");
 if(!VERIFY_TOKEN)console.warn("META_WEBHOOK_VERIFY_TOKEN is not configured.");
-if(!ADMIN_PASSWORD)console.warn("ADMIN_PASSWORD is not configured; dashboard login will remain locked.");
 if(!LEGACY_PAGE_ID)console.warn("PAGE_ID is missing from Render Environment; Facebook Page connection is unavailable.");
 const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_SSL==="true"?{rejectUnauthorized:false}:undefined});
 function personalizeMessage(message,names={}){const first=String(names.first_name||"").trim(),middle=String(names.middle_name||"").trim(),last=String(names.last_name||"").trim(),full=String(names.full_name||[first,middle,last].filter(Boolean).join(" ")).trim();return String(message||"").replace(/\{\s*(first_name|middle_name|last_name|full_name)\s*\}/gi,(_,key)=>({first_name:first,middle_name:middle,last_name:last,full_name:full}[key.toLowerCase()]||""));}
@@ -175,85 +174,85 @@ async function processMessage(event,page){
  }catch(e){if(eventId)await finishEvent(eventId,false);throw e;}
 }
 app.get("/auth/facebook",asyncRoute(async(req,res)=>{
- if(!facebookLoginReady())return res.status(403).send("Facebook Login is not configured. Please check META_APP_ID, META_APP_SECRET, and APP_BASE_URL in Render.");
- const state=crypto.randomBytes(32).toString("hex");
- const stateHash=crypto.createHash("sha256").update(state).digest("hex");
- // Persist OAuth state in PostgreSQL so Facebook's cross-site redirect does not
- // depend on a browser session cookie or a particular Render instance.
- await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
- // Use one canonical callback URL for every login entry point. Facebook requires
- // the redirect_uri used at authorization and token exchange to match exactly.
+ if(!facebookLoginReady())return res.status(503).send("Facebook Login is not configured. Check META_APP_ID and META_APP_SECRET in Render.");
+ const state=crypto.randomBytes(32).toString("hex"),hash=crypto.createHash("sha256").update(state).digest("hex");
  const redirectUri="https://tanphat.shop/auth/facebook/callback";
- await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[stateHash,redirectUri]);
- // Request the permissions needed for Messenger automation.
- // Meta may withhold advanced permissions until App Review; missing optional scopes
- // must not lock the owner out of the dashboard.
- const requestedScopes=["public_profile"]; // Keep owner sign-in independent of optional/advanced Page permissions; request Page access separately after login.
- const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(","),auth_type:"rerequest"});
+ await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
+ await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[hash,redirectUri]);
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"public_profile"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const state=String(req.query.state||"");
- if(!/^[a-f0-9]{64}$/i.test(state))return res.status(400).send("Facebook Login could not be verified. Please start again from the IchaBot dashboard.");
- const stateHash=crypto.createHash("sha256").update(state).digest("hex");
- const verifiedState=await pool.query("DELETE FROM facebook_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING redirect_uri",[stateHash]);
- if(!verifiedState.rowCount)return res.status(400).send("Facebook Login could not be verified or has expired. Please start again from the IchaBot dashboard.");
+ if(!/^[a-f0-9]{64}$/i.test(state))return res.status(400).send("Facebook sign-in could not be verified. Start again from IchaBot.");
+ const hash=crypto.createHash("sha256").update(state).digest("hex");
+ const stateRow=await pool.query("DELETE FROM facebook_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING redirect_uri",[hash]);
+ if(!stateRow.rowCount)return res.status(400).send("This Facebook sign-in link expired. Start again from IchaBot.");
  if(req.query.error)return res.redirect("/?facebook_login_error=cancelled");
  const code=String(req.query.code||"");
- if(!code)return res.status(400).send("Facebook did not return a login code.");
- const redirectUri=String(verifiedState.rows[0].redirect_uri||APP_BASE_URL+"/auth/facebook/callback");
- const token=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{client_id:META_APP_ID,client_secret:APP_SECRET,redirect_uri:redirectUri,code},timeout:20000});
- // Never fall back to the short-lived login token: its Page token may expire quickly.
- const extended=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{grant_type:"fb_exchange_token",client_id:META_APP_ID,client_secret:APP_SECRET,fb_exchange_token:token.data.access_token},timeout:20000});
- const userToken=String(extended.data.access_token||"");
- if(!userToken)throw new Error("Meta did not return a long-lived user access token. Please try Facebook Login again.");
- const permissionResponse=await axios.get(GRAPH_BASE+"/me/permissions",{params:{access_token:userToken},timeout:15000});
- const granted=new Set((permissionResponse.data.data||[]).filter(p=>p.status==="granted").map(p=>String(p.permission)));
- // Meta app Admin authentication is separate from optional Page automation permissions.
- // Do not block the owner's dashboard login because Meta withholds a Page scope.
- const missingPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"].filter(p=>!granted.has(p));
- if(missingPermissions.length)console.warn("Owner signed in with missing optional Page permissions:",missingPermissions);
- const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
- const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
- // Only people assigned the ADMIN role in this Meta Developer app may enter IchaBot.
- const appAccessToken=META_APP_ID+"|"+APP_SECRET;
- const appRoles=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/"+META_APP_ID+"/roles",{params:{fields:"user,role",access_token:appAccessToken},timeout:20000});
- const isMetaAdmin=(appRoles.data.data||[]).some(entry=>{
-  const role=String(entry.role||"").toLowerCase();
-  // Meta's documented user field is a string ID; tolerate object form too.
-  const roleUserId=typeof entry.user==="string"?entry.user:String(entry.user?.id||"");
-  return roleUserId===facebookId && (role==="admin"||role==="administrators");
- });
- if(!isMetaAdmin)return res.status(403).send("Access denied. Add this Facebook account as an Admin of the IchaBot app in Meta Developer settings, then sign in again.");
- const user=await pool.query(`INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id`,[facebookId,String(profile.data.name||"Facebook user")]);
- let pageList={data:{data:[]}};
+ if(!code)return res.status(400).send("Facebook did not return a sign-in code.");
+ const redirectUri=String(stateRow.rows[0].redirect_uri||"https://tanphat.shop/auth/facebook/callback");
+ let userToken;
  try{
-  pageList=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:20000});
- }catch(pageLookupError){
-  const graphError=pageLookupError.response?.data?.error||{};
-  console.warn("Meta admin login accepted; optional Page discovery failed:",{code:graphError.code||null,message:graphError.message||pageLookupError.message});
+  const shortToken=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{client_id:META_APP_ID,client_secret:APP_SECRET,redirect_uri:redirectUri,code},timeout:20000});
+  const longToken=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/oauth/access_token",{params:{grant_type:"fb_exchange_token",client_id:META_APP_ID,client_secret:APP_SECRET,fb_exchange_token:shortToken.data.access_token},timeout:20000});
+  userToken=String(longToken.data.access_token||"");
+  if(!userToken)throw new Error("No access token returned.");
+ }catch(error){
+  const g=error.response?.data?.error||{};
+  console.error("Facebook token exchange failed:",{code:g.code||null,subcode:g.error_subcode||null,message:g.message||error.message});
+  return res.status(502).send("Facebook sign-in could not be completed. Please try again.");
  }
+ let profile;
+ try{
+  const result=await axios.get(GRAPH_BASE+"/me",{params:{fields:"id,name",access_token:userToken},timeout:15000});
+  profile=result.data||{};
+ }catch(error){
+  const g=error.response?.data?.error||{};
+  console.error("Facebook profile lookup failed:",{code:g.code||null,message:g.message||error.message});
+  return res.status(502).send("Facebook could not confirm this account. Please try again.");
+ }
+ const facebookId=String(profile.id||"");
+ if(!facebookId)return res.status(400).send("Facebook did not return an account ID.");
+ // Meta App Roles requires this app's app access token; user is a string ID.
+ // The documented Admin role value is administrators.
+ let roleRows=[];
+ try{
+  const roles=await axios.get(GRAPH_BASE+"/"+encodeURIComponent(META_APP_ID)+"/roles",{params:{fields:"user,role",limit:100,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});
+  roleRows=Array.isArray(roles.data?.data)?roles.data.data:[];
+ }catch(error){
+  const g=error.response?.data?.error||{};
+  console.error("Meta app Admin verification failed:",{code:g.code||null,subcode:g.error_subcode||null,type:g.type||null,message:g.message||error.message});
+  return res.status(502).send("IchaBot could not verify this account's Meta Developer Admin role. Please try again later.");
+ }
+ const isMetaAdmin=roleRows.some(item=>String(item.user||"")===facebookId&&String(item.role||"").toLowerCase()==="administrators");
+ if(!isMetaAdmin)return res.status(403).send("Access denied. This Facebook account must have the Admin role in the IchaBot Meta Developer app.");
+ const user=await pool.query("INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id",[facebookId,String(profile.name||"Facebook Admin")]);
+ let pageList={data:{data:[]}};
+ try{pageList=await axios.get(GRAPH_BASE+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:15000});}
+ catch(error){const g=error.response?.data?.error||{};console.warn("Admin signed in; Page discovery unavailable:",{code:g.code||null,message:g.message||error.message});}
  let connected=0;for(const item of pageList.data.data||[]){if(!item.id||!item.access_token)continue;
   // Inspect the exact Page token used by Messenger sends.
   try{const tokenCheck=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:item.access_token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});const tokenInfo=tokenCheck.data?.data||{},pageScopes=Array.isArray(tokenInfo.scopes)?tokenInfo.scopes:[];console.log("Connected Page token diagnostic:",{pageId:String(item.id),valid:tokenInfo.is_valid===true,scopes:pageScopes});}catch(debugError){const debugGraphError=debugError.response?.data?.error||{};console.warn("Connected Page token diagnostic unavailable:",{pageId:String(item.id),code:debugGraphError.code||null,message:debugGraphError.message||debugError.message});}
   await pool.query("DELETE FROM facebook_page_exclusions WHERE page_id=$1 AND owner_user_id=$2",[String(item.id),user.rows[0].id]);const tasks=Array.isArray(item.tasks)?item.tasks:[];const canManage=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canManage){console.warn("Facebook Page skipped: the logged-in Facebook user needs Page management or messaging access.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
- const existingOwnedPages=await pool.query("SELECT COUNT(*)::int AS count FROM facebook_pages WHERE owner_user_id=$1 AND active=TRUE",[user.rows[0].id]);
- if(!connected&&Number(existingOwnedPages.rows[0]?.count||0)===0)console.warn("Meta app Admin login succeeded but no eligible Page was connected. Page automation will remain unavailable until a Page is connected.");
- req.session.regenerate(err=>{if(err)return res.status(500).send("Could not start secure session.");req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;req.session.save(e=>e?res.status(500).send("Could not save your login session."):res.redirect("/"));});
+ try{
+  await new Promise((resolve,reject)=>req.session.regenerate(error=>error?reject(error):resolve()));
+  req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;
+  await new Promise((resolve,reject)=>req.session.save(error=>error?reject(error):resolve()));
+ }catch(error){console.error("Dashboard session creation failed:",error.message);return res.status(500).send("Facebook was verified, but IchaBot could not start your session. Please try again.");}
+ return res.redirect("/");
 }));
-
-app.post("/api/login",asyncRoute(async(req,res)=>{
- if(!ADMIN_PASSWORD)return res.status(503).json({error:"ADMIN_PASSWORD must be configured in Render Environment before sign-in."});
- const submittedPassword=String(req.body?.password??"");
- if(!safeEqual(submittedPassword,ADMIN_PASSWORD))return res.status(401).json({error:"Incorrect dashboard password."});
- // Bind password login to the one Facebook account that owns this IchaBot.
- const owner=await pool.query("SELECT u.id,u.facebook_id FROM ichabot_owner o JOIN ichabot_users u ON u.facebook_id=o.facebook_id WHERE o.singleton=TRUE");
- if(!owner.rowCount)return res.status(409).json({error:"Complete the one-time Continue with Facebook owner connection first. Then use your dashboard password for future logins."});
- req.session.regenerate(err=>{if(err)return res.status(500).json({error:"Could not start secure session."});req.session.adminAuthenticated=true;req.session.userId=owner.rows[0].id;req.session.facebookUserId=owner.rows[0].facebook_id;req.session.save(e=>e?res.status(500).json({error:"Could not save session."}):res.json({success:true}));});
+app.post("/api/logout",(req,res)=>req.session.destroy(error=>{
+ if(error)return res.status(500).json({error:"Could not sign out safely."});
+ res.clearCookie("connect.sid");res.json({success:true});
 }));
-app.post("/api/logout",(req,res)=>req.session.destroy(()=>res.json({success:true})));
-app.get("/api/me",asyncRoute(async(req,res)=>{const authenticated=!!(req.session.adminAuthenticated&&req.session.userId),pages=await getPages(authenticated?req.session.userId:null),subscription=await subscriptionForUser(authenticated?req.session.userId:null);res.json({authenticated,pageConnected:pages.length>0,pages:pages.map(p=>({pageId:p.page_id,pageName:p.page_name})),pageName:pages[0]?.page_name||null,pageId:pages[0]?.page_id||null,facebookLoginEnabled:facebookLoginReady(),needsSetup:!ADMIN_PASSWORD||!APP_SECRET||!VERIFY_TOKEN,subscription:subscription?{subscribers:Number(subscription.subscribers),limit:null,paidUntil:null,active:true,paymentRequired:false,free:true}:null});}));
-
+app.get("/api/me",asyncRoute(async(req,res)=>{
+ const authenticated=Boolean(req.session.adminAuthenticated&&req.session.userId);
+ const pages=await getPages(authenticated?req.session.userId:null);
+ const subscription=await subscriptionForUser(authenticated?req.session.userId:null);
+ res.setHeader("Cache-Control","no-store");
+ res.json({authenticated,pageConnected:pages.length>0,pages:pages.map(page=>({pageId:page.page_id,pageName:page.page_name})),pageName:pages[0]?.page_name||null,pageId:pages[0]?.page_id||null,facebookLoginEnabled:facebookLoginReady(),needsSetup:!APP_SECRET||!VERIFY_TOKEN,subscription:subscription?{subscribers:Number(subscription.subscribers),limit:null,paidUntil:null,active:true,paymentRequired:false,free:true}:null});
+}));
 app.post("/api/platform-admin/login",(req,res)=>{if(!PLATFORM_ADMIN_PASSWORD)return res.status(503).json({error:"Set PLATFORM_ADMIN_PASSWORD in Render Environment first."});if(!safeEqual(req.body?.password,PLATFORM_ADMIN_PASSWORD))return res.status(401).json({error:"Incorrect administrator password."});req.session.regenerate(err=>{if(err)return res.status(500).json({error:"Could not start secure session."});req.session.platformAdminAuthenticated=true;req.session.save(e=>e?res.status(500).json({error:"Could not save session."}):res.json({success:true}));});});
 app.get("/api/platform-admin/me",(req,res)=>res.json({authenticated:!!req.session.platformAdminAuthenticated,configured:!!PLATFORM_ADMIN_PASSWORD}));
 app.post("/api/platform-admin/logout",(req,res)=>{req.session.platformAdminAuthenticated=false;req.session.save(()=>res.json({success:true}));});
@@ -303,7 +302,7 @@ app.post("/webhook",(req,res)=>{
  console.log("Meta webhook signature accepted:",{object:payload.object||null,entries:entries.length,matchingPageEntries:entries.length,messagingEvents:entries.reduce((n,e)=>n+(Array.isArray(e.messaging)?e.messaging.length:0),0),webhookEntryCount:entries.length});
  res.sendStatus(200);processPayload(payload).catch(e=>console.error("Webhook handler failed:",e.message));
 });
-app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
+app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",facebookLoginConfigured:facebookLoginReady(),pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
 app.get("/",(req,res)=>{res.setHeader("Cache-Control","no-cache, no-store, must-revalidate");res.sendFile(path.join(__dirname,"public","index.html"));});
 app.use("/api",(req,res)=>res.status(404).json({error:"API endpoint not found. Please refresh the IchaBot dashboard."}));
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
