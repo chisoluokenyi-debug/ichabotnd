@@ -434,6 +434,7 @@ app.post("/webhook",(req,res)=>{
 });
 app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
 app.get("/",(req,res)=>{res.setHeader("Cache-Control","no-cache, no-store, must-revalidate");res.sendFile(path.join(__dirname,"public","index.html"));});
+app.use("/api",(req,res)=>res.status(404).json({error:"API endpoint not found. Please refresh the IchaBot dashboard."}));
 app.use((e,req,res,next)=>{console.error("Application error:",e.response?.data||e.stack||e.message);if(res.headersSent)return next(e);res.status(500).json({error:"Something went wrong. Check Render logs."});});
 initDatabase().then(()=>app.listen(PORT,()=>{
  console.log("IchaBot listening at "+APP_BASE_URL);
