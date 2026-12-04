@@ -220,8 +220,9 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const appRoles=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/"+META_APP_ID+"/roles",{params:{fields:"user,role",access_token:appAccessToken},timeout:20000});
  const isMetaAdmin=(appRoles.data.data||[]).some(entry=>{
   const role=String(entry.role||"").toLowerCase();
-  const roleUser=entry.user||{};
-  return String(roleUser.id||"")===facebookId && (role==="admin"||role==="administrators");
+  // Meta's documented user field is a string ID; tolerate object form too.
+  const roleUserId=typeof entry.user==="string"?entry.user:String(entry.user?.id||"");
+  return roleUserId===facebookId && (role==="admin"||role==="administrators");
  });
  if(!isMetaAdmin)return res.status(403).send("Access denied. Add this Facebook account as an Admin of the IchaBot app in Meta Developer settings, then sign in again.");
  const user=await pool.query(`INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id`,[facebookId,String(profile.data.name||"Facebook user")]);
