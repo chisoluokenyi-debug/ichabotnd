@@ -89,7 +89,7 @@ async function initDatabase(){
     const info=debug.data?.data||{},grants=Array.isArray(info.scopes)?info.scopes:[],needed=["pages_messaging","pages_manage_metadata"];
     console.log("Page token permission diagnostic:",{pageId:configured.id,valid:info.is_valid===true,grantedPermissions:grants,missingPermissions:needed.filter(s=>!grants.includes(s))});
    }catch(e){console.warn("Page token permission diagnostic unavailable:",e.response?.data?.error?.message||e.message);}
-   await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks",access_token:configured.token},timeout:15000});
+   await axios.post(GRAPH_BASE+"/"+configured.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:configured.token},timeout:15000});
    // Legacy token mode: synchronize the verified Page token into encrypted storage.
    // Facebook Login mode skips this block when no legacy token is configured.
    const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted) VALUES($1,$2,$3) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,active=TRUE,updated_at=NOW() RETURNING page_id`,[configured.id,String(verified.data.name||configured.name),encryptToken(configured.token)]);
@@ -373,7 +373,7 @@ async function processComment(change,page){
   try{
    const result=await graphPost(page,page.page_id+"/messages",{
     recipient:{comment_id:id},
-    message:{text:personalizeMessage(settings.comment_reply,{first_name:name.split(/\\s+/)[0]||"",full_name:name})}
+    message:{text:personalizeMessage(settings.comment_reply,{first_name:name.split(/\s+/)[0]||"",full_name:name})}
    });
    console.log("Private comment reply sent:",{pageId:page.page_id,commentId:id,messageId:result.message_id||null});
    await finishEvent(eventId,true);
