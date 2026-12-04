@@ -237,7 +237,7 @@ app.post("/api/logout",(req,res)=>req.session.destroy(error=>{
 }));
 app.get("/api/me",asyncRoute(async(req,res)=>{
  const authenticated=Boolean(req.session.adminAuthenticated&&req.session.userId);
- const pages=await getPages();
+ const pages=authenticated?await getPages():[];
  res.setHeader("Cache-Control","no-store");
  res.json({authenticated,pageConnected:pages.length>0,pages:pages.map(page=>({pageId:page.page_id,pageName:page.page_name})),pageName:pages[0]?.page_name||null,pageId:pages[0]?.page_id||null,facebookLoginEnabled:facebookLoginReady(),needsSetup:!APP_SECRET||!VERIFY_TOKEN});
 }));
