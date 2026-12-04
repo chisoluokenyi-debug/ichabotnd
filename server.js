@@ -59,7 +59,7 @@ async function refreshPageWebhookSubscriptions(){
      timeout:15000
     });
     refreshed++;
-    console.log("Page webhook subscriptions refreshed:",{pageId:savedPage.page_id,pageName:savedPage.page_name,fields:["messages","messaging_postbacks","feed"]});
+    console.log("Page webhook subscriptions refreshed:",{pageId:savedPage.page_id,pageName:savedPage.page_name,fields:["messages","messaging_postbacks"]});
    }catch(e){
     failed++;
     const graphError=e.response?.data?.error||{};
@@ -184,7 +184,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // the redirect_uri used at authorization and token exchange to match exactly.
  const redirectUri="https://tanphat.shop/auth/facebook/callback";
  await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[stateHash,redirectUri]);
- // Request comment-management and private-reply permissions as well as Messenger access.
+ // Request the permissions needed for Messenger automation.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
  const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
@@ -219,7 +219,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const user=await pool.query(`INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id`,[facebookId,String(profile.data.name||"Facebook user")]);
  const pageList=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:20000});
  let connected=0;for(const item of pageList.data.data||[]){if(!item.id||!item.access_token)continue;
-  // Inspect the exact Page token used by Messenger sends and comment replies.
+  // Inspect the exact Page token used by Messenger sends.
   try{const tokenCheck=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:item.access_token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});const tokenInfo=tokenCheck.data?.data||{},pageScopes=Array.isArray(tokenInfo.scopes)?tokenInfo.scopes:[];console.log("Connected Page token diagnostic:",{pageId:String(item.id),valid:tokenInfo.is_valid===true,scopes:pageScopes});}catch(debugError){const debugGraphError=debugError.response?.data?.error||{};console.warn("Connected Page token diagnostic unavailable:",{pageId:String(item.id),code:debugGraphError.code||null,message:debugGraphError.message||debugError.message});}
   await pool.query("DELETE FROM facebook_page_exclusions WHERE page_id=$1 AND owner_user_id=$2",[String(item.id),user.rows[0].id]);const tasks=Array.isArray(item.tasks)?item.tasks:[];const canManage=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canManage){console.warn("Facebook Page skipped: the logged-in Facebook user needs Page management or messaging access.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
  const existingOwnedPages=await pool.query("SELECT COUNT(*)::int AS count FROM facebook_pages WHERE owner_user_id=$1 AND active=TRUE",[user.rows[0].id]);
@@ -282,7 +282,7 @@ app.post("/webhook",(req,res)=>{
  if(!safeEqual(sig,expected)){console.error("Webhook rejected: Meta signature does not match META_APP_SECRET.");return res.sendStatus(401);}
  let payload;try{payload=JSON.parse(req.rawBody.toString("utf8"));}catch{console.error("Webhook rejected: request body is not valid JSON.");return res.sendStatus(400);}
  const entries=payload.entry||[];
- console.log("Meta webhook signature accepted:",{object:payload.object||null,entries:entries.length,matchingPageEntries:entries.length,messagingEvents:entries.reduce((n,e)=>n+(Array.isArray(e.messaging)?e.messaging.length:0),0),changes:entries.flatMap(e=>(Array.isArray(e.changes)?e.changes:[]).map(c=>({field:c.field||null,item:c.value?.item||null,verb:c.value?.verb||null,hasCommentId:!!(c.value?.comment_id||c.value?.id)}))),webhookEntryCount:entries.length});
+ console.log("Meta webhook signature accepted:",{object:payload.object||null,entries:entries.length,matchingPageEntries:entries.length,messagingEvents:entries.reduce((n,e)=>n+(Array.isArray(e.messaging)?e.messaging.length:0),0),webhookEntryCount:entries.length});
  res.sendStatus(200);processPayload(payload).catch(e=>console.error("Webhook handler failed:",e.message));
 });
 app.get("/health",asyncRoute(async(req,res)=>{const pageCheck=await pool.query("SELECT EXISTS(SELECT 1 FROM facebook_pages WHERE active=TRUE) AS connected");res.json({status:"ok",app:"IchaBot",adminConfigured:!!ADMIN_PASSWORD,pageConfigured:pageCheck.rows[0].connected,webhookConfigured:!!(APP_SECRET&&VERIFY_TOKEN)});}));
