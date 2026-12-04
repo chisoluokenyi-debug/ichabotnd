@@ -238,7 +238,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Request comment-management and private-reply permissions as well as Messenger access.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
- const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_manage_engagement","pages_read_user_content"];
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
@@ -300,6 +300,7 @@ app.get("/api/audience/export.csv",requireAdmin,asyncRoute(async(req,res)=>{cons
 app.get("/api/audience",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.status(503).json({error:"Connect a Page first."});const r=await pool.query(`SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE last_interaction>NOW()-INTERVAL '24 hours')::int AS eligible FROM contacts WHERE page_id=$1`,[p.page_id]);res.json({total:Number(r.rows[0].total||0),eligible:Number(r.rows[0].eligible||0),windowHours:24});}));
 
 // Saved-message management. Historical comment recovery has been removed.
+app.get("/api/saved-messages",requireAdmin,asyncRoute(async(req,res)=>{const p=await pageFor(req);if(!p)return res.json([]);const r=await pool.query("SELECT id,title,message,created_at,updated_at FROM saved_messages WHERE page_id=$1 ORDER BY updated_at DESC,id DESC",[p.page_id]);res.json(r.rows);}));
 app.post("/api/saved-messages",requireAdmin,requirePaidSubscription,asyncRoute(async(req,res)=>{
  const p=await pageFor(req);
  if(!p)return res.status(503).json({error:"Connect a Page first."});
