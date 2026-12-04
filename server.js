@@ -169,7 +169,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  const redirectUri="https://tanphat.shop/auth/facebook/callback";
  await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
  await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[hash,redirectUri]);
- const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"public_profile,pages_show_list,pages_read_engagement,pages_manage_engagement,pages_manage_posts,pages_messaging,pages_manage_metadata"});
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"public_profile"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
