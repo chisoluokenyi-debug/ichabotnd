@@ -196,7 +196,9 @@ async function processComment(v,page){
    const privateEventId="comment-private:"+page.page_id+":"+id;
    if(await claimEvent(privateEventId)){
     try{
-     const result=await graphPost(page,page.page_id+"/messages",{recipient:{comment_id:id},messaging_type:"RESPONSE",message:{text:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})}});
+     const eligibility=await axios.get(GRAPH_BASE+"/"+encodeURIComponent(id),{params:{fields:"id,can_reply_privately",access_token:page.accessToken},timeout:10000});
+     if(eligibility.data?.can_reply_privately!==true){console.warn("Private comment reply skipped: Meta says this comment is not eligible for a private reply.",{pageId:page.page_id,commentId:id,canReplyPrivately:eligibility.data?.can_reply_privately??null});await finishEvent(privateEventId,true);return;}
+     const result=await axios.post(GRAPH_BASE+"/"+encodeURIComponent(id)+"/private_replies",{message:personalizeMessage(privateMessage,{first_name:firstName,full_name:name})},{params:{access_token:page.accessToken},timeout:20000});
      console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result.message_id||result.id||null,recipientId:result.recipient_id||null});
      await finishEvent(privateEventId,true);
     }catch(e){
@@ -236,7 +238,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  // Request comment-management and private-reply permissions as well as Messenger access.
  // Meta may withhold advanced permissions until App Review; missing optional scopes
  // must not lock the owner out of the dashboard.
- const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
+ const requestedScopes=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement","pages_read_user_content","pages_manage_engagement","read_page_mailboxes"];
  const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:requestedScopes.join(",")});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
@@ -260,7 +262,7 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
  const missingPermissions=requiredPermissions.filter(p=>!granted.has(p));
  if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant the basic Page and Messenger permissions. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve these permissions.");
- const commentPermissions=["pages_manage_engagement","pages_read_user_content"];
+ const commentPermissions=["pages_manage_engagement","pages_read_user_content","read_page_mailboxes"];
  console.log("Facebook optional comment permission diagnostic:",{granted:commentPermissions.filter(p=>granted.has(p)),missing:commentPermissions.filter(p=>!granted.has(p))});
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
  const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
