@@ -189,7 +189,7 @@ async function processComment(v,page){
   const settings=await getSettings(page.page_id);
   if(!settings||!settings.comment_enabled)return;
   const name=String(v.from?.name||"").trim();
-  const firstName=name.split(/\\s+/)[0]||"";
+  const firstName=name.split(/\s+/)[0]||"";
   const names={first_name:firstName,full_name:name};
   const publicMessage=String(settings.comment_public_reply||"").trim();
   const privateMessage=String(settings.comment_private_reply||"").trim();
