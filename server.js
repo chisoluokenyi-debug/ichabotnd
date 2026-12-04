@@ -328,6 +328,16 @@ async function processBroadcastQueue(){
    const diagnostic=String([details.message,details.httpStatus?"HTTP "+details.httpStatus:"",details.code!==null?"Meta code "+details.code:"",details.subcode!==null?"Meta subcode "+details.subcode:"",details.type||""].filter(Boolean).join(" | ")).slice(0,500);
    await pool.query("UPDATE broadcast_recipients SET status='failed',error=$2,updated_at=NOW() WHERE id=$1",[item.id,diagnostic]);
    await pool.query("UPDATE broadcast_jobs SET failed_count=failed_count+1,updated_at=NOW() WHERE id=$1",[job.id]);
+   // Stop all broadcasts immediately when Meta reports a Page-level messaging restriction.
+   // Continuing the queue only creates repeated rejected Send API calls.
+   if(Number(details.code)===10 && Number(details.subcode)===1893063){
+    const reason="Paused: Meta temporarily restricted this Page from sending messages (Messaging Policies).";
+    await pool.query("UPDATE broadcast_recipients SET status='skipped',error=$2,updated_at=NOW() WHERE job_id=$1 AND status='pending'",[job.id,reason]);
+    await pool.query("UPDATE broadcast_jobs SET status='failed',updated_at=NOW() WHERE id=$1",[job.id]);
+    await pool.query("UPDATE broadcast_recipients SET status='skipped',error=$1,updated_at=NOW() WHERE status='pending' AND job_id IN (SELECT id FROM broadcast_jobs WHERE status IN ('queued','scheduled'))",[reason]);
+    await pool.query("UPDATE broadcast_jobs SET status='failed',updated_at=NOW() WHERE status IN ('queued','scheduled')");
+    console.error("Broadcast queue halted due to Meta Page messaging restriction:",{pageId:job.page_id,jobId:job.id,subcode:details.subcode});
+   }
    console.error("Broadcast delivery failed:",{jobId:job.id,recipientId:item.id,...details});
   }
  }catch(e){console.error("Broadcast queue worker failed:",e.message);}
