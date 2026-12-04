@@ -307,15 +307,38 @@ async function processBroadcastQueue(){
  if(broadcastWorkerRunning)return;
  broadcastWorkerRunning=true;
  try{
+  // Recover a recipient if a process stopped after claiming it.
+  await pool.query("UPDATE broadcast_recipients SET status='pending',updated_at=NOW() WHERE status='sending' AND updated_at<NOW()-INTERVAL '5 minutes'");
   const found=await pool.query("SELECT id,page_id,message FROM broadcast_jobs WHERE status IN ('queued','scheduled','sending') AND scheduled_at<=NOW() ORDER BY scheduled_at,id LIMIT 1");
   if(!found.rowCount)return;
   const job=found.rows[0];
-  await pool.query("UPDATE broadcast_jobs SET status='sending',updated_at=NOW() WHERE id=$1",[job.id]);
-  const recipient=await pool.query("SELECT id,psid FROM broadcast_recipients WHERE job_id=$1 AND status='pending' ORDER BY id LIMIT 1",[job.id]);
-  if(!recipient.rowCount){await pool.query("UPDATE broadcast_jobs SET status=CASE WHEN failed_count>0 OR skipped_count>0 THEN 'failed' ELSE 'completed' END,updated_at=NOW() WHERE id=$1",[job.id]);return;}
-  const item=recipient.rows[0];
+
+  // Refresh the audience when a job becomes due. This includes contacts who
+  // became eligible after a scheduled broadcast was created.
+  await pool.query(
+   "INSERT INTO broadcast_recipients(job_id,psid,status) SELECT $1,psid,'pending' FROM contacts WHERE page_id=$2 AND last_interaction>=NOW()-INTERVAL '24 hours' ON CONFLICT(job_id,psid) DO NOTHING",
+   [job.id,job.page_id]
+  );
+  await pool.query("UPDATE broadcast_jobs SET status='sending',total_count=(SELECT COUNT(*)::int FROM broadcast_recipients WHERE job_id=$1),updated_at=NOW() WHERE id=$1",[job.id]);
+
+  // Claim atomically across server instances so the same PSID is never sent twice.
+  const claimed=await pool.query(
+   "WITH candidate AS (SELECT id FROM broadcast_recipients WHERE job_id=$1 AND status='pending' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE broadcast_recipients r SET status='sending',updated_at=NOW() FROM candidate c WHERE r.id=c.id RETURNING r.id,r.psid",
+   [job.id]
+  );
+  if(!claimed.rowCount){
+   const inFlight=await pool.query("SELECT COUNT(*)::int AS n FROM broadcast_recipients WHERE job_id=$1 AND status='sending'",[job.id]);
+   if(Number(inFlight.rows[0].n)>0)return;
+   await pool.query("UPDATE broadcast_jobs SET status=CASE WHEN failed_count>0 OR skipped_count>0 THEN 'failed' ELSE 'completed' END,updated_at=NOW() WHERE id=$1",[job.id]);
+   return;
+  }
+  const item=claimed.rows[0];
   const eligibility=await pool.query("SELECT 1 FROM contacts WHERE page_id=$1 AND psid=$2 AND last_interaction>=NOW()-INTERVAL '24 hours'",[job.page_id,item.psid]);
-  if(!eligibility.rowCount){await pool.query("UPDATE broadcast_recipients SET status='skipped',error='Outside Meta 24-hour messaging window',updated_at=NOW() WHERE id=$1",[item.id]);await pool.query("UPDATE broadcast_jobs SET skipped_count=skipped_count+1,updated_at=NOW() WHERE id=$1",[job.id]);return;}
+  if(!eligibility.rowCount){
+   await pool.query("UPDATE broadcast_recipients SET status='skipped',error='Outside Meta 24-hour messaging window',updated_at=NOW() WHERE id=$1",[item.id]);
+   await pool.query("UPDATE broadcast_jobs SET skipped_count=skipped_count+1,updated_at=NOW() WHERE id=$1",[job.id]);
+   return;
+  }
   try{
    const page=await getPage(job.page_id);
    if(!pageReady(page))throw new Error("Facebook Page is no longer connected.");
@@ -328,16 +351,12 @@ async function processBroadcastQueue(){
    const diagnostic=String([details.message,details.httpStatus?"HTTP "+details.httpStatus:"",details.code!==null?"Meta code "+details.code:"",details.subcode!==null?"Meta subcode "+details.subcode:"",details.type||""].filter(Boolean).join(" | ")).slice(0,500);
    await pool.query("UPDATE broadcast_recipients SET status='failed',error=$2,updated_at=NOW() WHERE id=$1",[item.id,diagnostic]);
    await pool.query("UPDATE broadcast_jobs SET failed_count=failed_count+1,updated_at=NOW() WHERE id=$1",[job.id]);
-   // Stop all broadcasts immediately when Meta reports a Page-level messaging restriction.
-   // Continuing the queue only creates repeated rejected Send API calls.
+   // A Page-level permission rejection fails this job only; it must not
+   // silently cancel other independent queued or scheduled broadcasts.
    if(Number(details.code)===10 && Number(details.subcode)===1893063){
-    const reason="Paused after Meta rejected a broadcast send. Check the delivery error before retrying.";
-    const stopped=await pool.query(`WITH changed AS (UPDATE broadcast_recipients SET status='skipped',error=$2,updated_at=NOW() WHERE status='pending' AND job_id IN (SELECT id FROM broadcast_jobs WHERE page_id=$1 AND status IN ('queued','scheduled','sending')) RETURNING job_id) SELECT job_id,COUNT(*)::int AS count FROM changed GROUP BY job_id`,[job.page_id,reason]);
-    for(const row of stopped.rows){
-     await pool.query("UPDATE broadcast_jobs SET status='failed',skipped_count=skipped_count+$2,updated_at=NOW() WHERE id=$1",[row.job_id,row.count]);
-    }
-    await pool.query("UPDATE broadcast_jobs SET status='failed',updated_at=NOW() WHERE page_id=$1 AND status IN ('queued','scheduled','sending')",[job.page_id]);
-    console.error("Broadcast queue halted for the affected Page only:",{pageId:job.page_id,jobId:job.id,subcode:details.subcode});
+    const reason="This broadcast stopped after Meta rejected a send. Review the Meta delivery error before retrying.";
+    const stopped=await pool.query("UPDATE broadcast_recipients SET status='skipped',error=$2,updated_at=NOW() WHERE job_id=$1 AND status IN ('pending','sending') RETURNING id",[job.id,reason]);
+    await pool.query("UPDATE broadcast_jobs SET status='failed',skipped_count=skipped_count+$2,updated_at=NOW() WHERE id=$1",[job.id,stopped.rowCount]);
    }
    console.error("Broadcast delivery failed:",{jobId:job.id,recipientId:item.id,...details});
   }
