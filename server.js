@@ -112,7 +112,6 @@ async function initDatabase(){
  await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_reply");
  await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_public_reply");
  await pool.query("ALTER TABLE settings DROP COLUMN IF EXISTS comment_private_reply");
- await pool.query("DROP TABLE IF EXISTS broadcast_recipients CASCADE");
  await pool.query("DROP TABLE IF EXISTS broadcasts CASCADE");
  await pool.query(`CREATE TABLE IF NOT EXISTS saved_messages(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS saved_messages_page_idx ON saved_messages(page_id,updated_at DESC)`);
