@@ -163,6 +163,7 @@ async function processMessage(event,page){
  }catch(e){if(eventId)await finishEvent(eventId,false);throw e;}
 }
 app.get("/auth/facebook",asyncRoute(async(req,res)=>{
+ console.info("Facebook login route reached:",{loginReady:facebookLoginReady(),appIdConfigured:Boolean(META_APP_ID),appSecretConfigured:Boolean(APP_SECRET),baseUrl:APP_BASE_URL});
  if(!facebookLoginReady())return res.status(503).send("Facebook Login is not configured. Check META_APP_ID and META_APP_SECRET in Render.");
  const state=crypto.randomBytes(32).toString("hex"),hash=crypto.createHash("sha256").update(state).digest("hex");
  const redirectUri="https://tanphat.shop/auth/facebook/callback";
@@ -172,6 +173,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
+ console.info("Facebook OAuth callback reached:",{statePresent:Boolean(req.query.state),codePresent:Boolean(req.query.code),errorPresent:Boolean(req.query.error)});
  const state=String(req.query.state||"");
  if(!/^[a-f0-9]{64}$/i.test(state))return res.status(400).send("Facebook sign-in could not be verified. Start again from IchaBot.");
  const hash=crypto.createHash("sha256").update(state).digest("hex");
