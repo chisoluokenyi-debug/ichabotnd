@@ -423,7 +423,7 @@ async function processDue(){
  workerRunning=true;
  try{
   // Pause affected campaigns BEFORE clearing old recipient errors; otherwise the evidence is erased before the pause query can find it.
-  await pool.query("UPDATE broadcasts b SET status='paused',locked_at=NULL,completed_at=NOW(),error_message='Meta temporarily restricted this Facebook Page from sending messages (error 1893063). Check the Page Support Inbox and Account Quality; resume only after Meta lifts the restriction.' WHERE b.status IN ('sending','scheduled') AND EXISTS(SELECT 1 FROM broadcast_recipients br WHERE br.broadcast_id=b.id AND br.status='failed' AND br.error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%')");
+  await pool.query("UPDATE broadcasts b SET status='paused',locked_at=NULL,completed_at=NOW(),error_message='Meta temporarily restricted this Facebook Page from sending messages (error 1893063). Check the Page Support Inbox and Account Quality; resume only after Meta lifts the restriction.' WHERE b.status IN ('sending','scheduled','partial') AND EXISTS(SELECT 1 FROM broadcast_recipients br WHERE br.broadcast_id=b.id AND br.status='failed' AND br.error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%')");
   await pool.query("UPDATE broadcast_recipients br SET status='pending',error_message=NULL FROM broadcasts b WHERE br.broadcast_id=b.id AND b.status='paused' AND b.error_message LIKE '%error 1893063%' AND br.status='failed' AND br.error_message LIKE '%Meta refused this specific recipient conversation (error 1893063)%'");
   await pool.query("UPDATE broadcasts SET status='scheduled',locked_at=NULL WHERE status='sending' AND locked_at<NOW()-INTERVAL '10 minutes'");
   for(let i=0;i<5;i++){
