@@ -219,10 +219,12 @@ async function processComment(v,page){
     try{
      // Do not gate the send on a separate can_reply_privately read. Meta can
      // reject that read even when the private-replies edge is independently usable.
-     const result=await axios.post(GRAPH_BASE+"/"+encodeURIComponent(id)+"/private_replies",
-      {message:personalizeMessage(privateMessage,names)},
-      {params:{access_token:page.accessToken},timeout:20000});
-     console.log("Private comment reply sent:",{pageId:page.page_id,commentId:id,messageId:result.data?.id||null,recipientId:result.data?.user_id||null});
+     const result=await graphPost(page,page.page_id+"/messages",{
+      recipient:{comment_id:id},
+      messaging_type:"RESPONSE",
+      message:{text:personalizeMessage(privateMessage,names)}
+     });
+     console.log("Private comment reply sent through Messenger Send API:",{pageId:page.page_id,commentId:id,messageId:result?.message_id||null,recipientId:result?.recipient_id||null});
      await finishEvent(privateEventId,true);
     }catch(e){
      const x=e.response?.data?.error||{};
