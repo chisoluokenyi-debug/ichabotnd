@@ -209,23 +209,35 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  if(!userToken)throw new Error("Meta did not return a long-lived user access token. Please try Facebook Login again.");
  const permissionResponse=await axios.get(GRAPH_BASE+"/me/permissions",{params:{access_token:userToken},timeout:15000});
  const granted=new Set((permissionResponse.data.data||[]).filter(p=>p.status==="granted").map(p=>String(p.permission)));
- // Owner authentication is separate from optional Page automation permissions.
+ // Meta app Admin authentication is separate from optional Page automation permissions.
  // Do not block the owner's dashboard login because Meta withholds a Page scope.
  const missingPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"].filter(p=>!granted.has(p));
  if(missingPermissions.length)console.warn("Owner signed in with missing optional Page permissions:",missingPermissions);
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
  const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
- const ownerLock=await pool.query(`INSERT INTO ichabot_owner(singleton,facebook_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING RETURNING facebook_id`,[facebookId]);
- const ownerRecord=await pool.query("SELECT facebook_id FROM ichabot_owner WHERE singleton=TRUE");
- if(!ownerRecord.rowCount||String(ownerRecord.rows[0].facebook_id)!==facebookId)return res.status(403).send("This IchaBot is already linked to its owner Facebook account. Other Facebook accounts are not allowed.");
+ // Only people assigned the ADMIN role in this Meta Developer app may enter IchaBot.
+ const appAccessToken=META_APP_ID+"|"+APP_SECRET;
+ const appRoles=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/"+META_APP_ID+"/roles",{params:{fields:"user,role",access_token:appAccessToken},timeout:20000});
+ const isMetaAdmin=(appRoles.data.data||[]).some(entry=>{
+  const role=String(entry.role||"").toLowerCase();
+  const roleUser=entry.user||{};
+  return String(roleUser.id||"")===facebookId && (role==="admin"||role==="administrators");
+ });
+ if(!isMetaAdmin)return res.status(403).send("Access denied. Add this Facebook account as an Admin of the IchaBot app in Meta Developer settings, then sign in again.");
  const user=await pool.query(`INSERT INTO ichabot_users(facebook_id,display_name,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(facebook_id) DO UPDATE SET display_name=EXCLUDED.display_name,updated_at=NOW() RETURNING id`,[facebookId,String(profile.data.name||"Facebook user")]);
- const pageList=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:20000});
+ let pageList={data:{data:[]}};
+ try{
+  pageList=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me/accounts",{params:{fields:"id,name,access_token,tasks",limit:100,access_token:userToken},timeout:20000});
+ }catch(pageLookupError){
+  const graphError=pageLookupError.response?.data?.error||{};
+  console.warn("Meta admin login accepted; optional Page discovery failed:",{code:graphError.code||null,message:graphError.message||pageLookupError.message});
+ }
  let connected=0;for(const item of pageList.data.data||[]){if(!item.id||!item.access_token)continue;
   // Inspect the exact Page token used by Messenger sends.
   try{const tokenCheck=await axios.get(GRAPH_BASE+"/debug_token",{params:{input_token:item.access_token,access_token:META_APP_ID+"|"+APP_SECRET},timeout:15000});const tokenInfo=tokenCheck.data?.data||{},pageScopes=Array.isArray(tokenInfo.scopes)?tokenInfo.scopes:[];console.log("Connected Page token diagnostic:",{pageId:String(item.id),valid:tokenInfo.is_valid===true,scopes:pageScopes});}catch(debugError){const debugGraphError=debugError.response?.data?.error||{};console.warn("Connected Page token diagnostic unavailable:",{pageId:String(item.id),code:debugGraphError.code||null,message:debugGraphError.message||debugError.message});}
   await pool.query("DELETE FROM facebook_page_exclusions WHERE page_id=$1 AND owner_user_id=$2",[String(item.id),user.rows[0].id]);const tasks=Array.isArray(item.tasks)?item.tasks:[];const canManage=tasks.some(t=>["MODERATE","PROFILE_PLUS_MODERATE","MANAGE","READ_PAGE_MAILBOXES","MESSAGING","PROFILE_PLUS_MESSAGING"].includes(String(t).toUpperCase()));if(!canManage){console.warn("Facebook Page skipped: the logged-in Facebook user needs Page management or messaging access.",{pageId:item.id,tasks});continue;}try{await axios.post(GRAPH_BASE+"/"+item.id+"/subscribed_apps",{}, {params:{subscribed_fields:"messages,messaging_postbacks,feed",access_token:item.access_token},timeout:15000});const saved=await pool.query(`INSERT INTO facebook_pages(page_id,page_name,access_token_encrypted,owner_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(page_id) DO UPDATE SET page_name=EXCLUDED.page_name,access_token_encrypted=EXCLUDED.access_token_encrypted,owner_user_id=EXCLUDED.owner_user_id,active=TRUE,updated_at=NOW() WHERE facebook_pages.owner_user_id=EXCLUDED.owner_user_id OR facebook_pages.owner_user_id IS NULL RETURNING page_id`,[String(item.id),String(item.name||"Facebook Page"),encryptToken(item.access_token),user.rows[0].id]);if(saved.rowCount){await pool.query("INSERT INTO settings(page_id) VALUES($1) ON CONFLICT(page_id) DO NOTHING",[String(item.id)]);connected++;}}catch(e){console.error("Page connection failed:",item.id,e.response?.data?.error?.message||e.message);}}
  const existingOwnedPages=await pool.query("SELECT COUNT(*)::int AS count FROM facebook_pages WHERE owner_user_id=$1 AND active=TRUE",[user.rows[0].id]);
- if(!connected&&Number(existingOwnedPages.rows[0]?.count||0)===0)console.warn("Owner login succeeded but no eligible Page was connected. Page automation will remain unavailable until a Page is connected.");
+ if(!connected&&Number(existingOwnedPages.rows[0]?.count||0)===0)console.warn("Meta app Admin login succeeded but no eligible Page was connected. Page automation will remain unavailable until a Page is connected.");
  req.session.regenerate(err=>{if(err)return res.status(500).send("Could not start secure session.");req.session.adminAuthenticated=true;req.session.userId=user.rows[0].id;req.session.facebookUserId=facebookId;req.session.save(e=>e?res.status(500).send("Could not save your login session."):res.redirect("/"));});
 }));
 
