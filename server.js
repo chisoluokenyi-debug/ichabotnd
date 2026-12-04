@@ -169,7 +169,7 @@ app.get("/auth/facebook",asyncRoute(async(req,res)=>{
  const redirectUri="https://tanphat.shop/auth/facebook/callback";
  await pool.query("DELETE FROM facebook_oauth_states WHERE expires_at<NOW()");
  await pool.query("INSERT INTO facebook_oauth_states(state_hash,expires_at,redirect_uri) VALUES($1,NOW()+INTERVAL '10 minutes',$2)",[hash,redirectUri]);
- const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"public_profile"});
+ const params=new URLSearchParams({client_id:META_APP_ID,redirect_uri:redirectUri,state,response_type:"code",scope:"pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement",auth_type:"rerequest"});
  res.redirect("https://www.facebook.com/"+GRAPH_VERSION+"/dialog/oauth?"+params.toString());
 }));
 app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
@@ -193,6 +193,21 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
   const g=error.response?.data?.error||{};
   console.error("Facebook token exchange failed:",{code:g.code||null,subcode:g.error_subcode||null,message:g.message||error.message});
   return res.status(502).send("Facebook sign-in could not be completed. Please try again.");
+ }
+ let grantedPermissions=[];
+ try{
+  const permissionResult=await axios.get(GRAPH_BASE+"/me/permissions",{params:{access_token:userToken},timeout:15000});
+  grantedPermissions=(permissionResult.data?.data||[]).filter(item=>item.status==="granted").map(item=>String(item.permission||""));
+ }catch(error){
+  const g=error.response?.data?.error||{};
+  console.error("Facebook permission verification failed:",{code:g.code||null,subcode:g.error_subcode||null,message:g.message||error.message});
+  return res.status(502).send("Facebook permissions could not be verified. Please try again.");
+ }
+ const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
+ const missingPermissions=requiredPermissions.filter(permission=>!grantedPermissions.includes(permission));
+ if(missingPermissions.length){
+  console.warn("Facebook login permissions missing:",{missingPermissions,grantedPermissions});
+  return res.status(403).send("Please continue with Facebook again and approve all requested IchaBot Page permissions.");
  }
  let profile;
  try{
