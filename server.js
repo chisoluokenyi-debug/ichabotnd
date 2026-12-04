@@ -211,8 +211,6 @@ app.get("/auth/facebook/callback",asyncRoute(async(req,res)=>{
  const requiredPermissions=["pages_show_list","pages_messaging","pages_manage_metadata","pages_read_engagement"];
  const missingPermissions=requiredPermissions.filter(p=>!granted.has(p));
  if(missingPermissions.length)return res.status(403).send("Facebook Login did not grant the basic Page and Messenger permissions. Missing: "+missingPermissions.join(", ")+". Please reconnect and approve these permissions.");
- const commentPermissions=["pages_manage_engagement","pages_read_user_content"];
- console.log("Comment-reply permissions on long-lived USER token:",{granted:commentPermissions.filter(p=>granted.has(p)),notGranted:commentPermissions.filter(p=>!granted.has(p))});
  const profile=await axios.get("https://graph.facebook.com/"+GRAPH_VERSION+"/me",{params:{fields:"id,name",access_token:userToken},timeout:20000});
  const facebookId=String(profile.data.id||"");if(!facebookId)return res.status(400).send("Facebook did not return your account ID.");
  const ownerLock=await pool.query(`INSERT INTO ichabot_owner(singleton,facebook_id) VALUES(TRUE,$1) ON CONFLICT(singleton) DO NOTHING RETURNING facebook_id`,[facebookId]);
