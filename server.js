@@ -111,9 +111,10 @@ async function initDatabase(){
  await pool.query("ALTER TABLE settings ADD COLUMN IF NOT EXISTS comment_enabled BOOLEAN NOT NULL DEFAULT FALSE");
  await pool.query("ALTER TABLE settings ADD COLUMN IF NOT EXISTS comment_reply TEXT NOT NULL DEFAULT 'Thanks for your comment! Send us a message if you need help.'");
  await pool.query("CREATE TABLE IF NOT EXISTS processed_comments(page_id TEXT NOT NULL,comment_id TEXT NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(page_id,comment_id))");
- await pool.query("DROP TABLE IF EXISTS broadcast_recipients CASCADE");
- await pool.query("DROP TABLE IF EXISTS broadcast_jobs CASCADE");
- await pool.query("DROP TABLE IF EXISTS broadcasts CASCADE");
+ await pool.query("CREATE TABLE IF NOT EXISTS broadcast_jobs(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'queued',scheduled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),total_count INTEGER NOT NULL DEFAULT 0,sent_count INTEGER NOT NULL DEFAULT 0,failed_count INTEGER NOT NULL DEFAULT 0,skipped_count INTEGER NOT NULL DEFAULT 0,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+ await pool.query("CREATE TABLE IF NOT EXISTS broadcast_recipients(id BIGSERIAL PRIMARY KEY,job_id BIGINT NOT NULL REFERENCES broadcast_jobs(id) ON DELETE CASCADE,psid TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error TEXT,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(job_id,psid))");
+ await pool.query("CREATE INDEX IF NOT EXISTS broadcast_jobs_due_idx ON broadcast_jobs(status,scheduled_at)");
+ await pool.query("CREATE INDEX IF NOT EXISTS broadcast_recipients_pending_idx ON broadcast_recipients(job_id,status,id)");
  await pool.query(`CREATE TABLE IF NOT EXISTS saved_messages(id BIGSERIAL PRIMARY KEY,page_id TEXT NOT NULL,title TEXT NOT NULL,message TEXT NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW())`);
  await pool.query(`CREATE INDEX IF NOT EXISTS saved_messages_page_idx ON saved_messages(page_id,updated_at DESC)`);
  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS default_reply_mode TEXT NOT NULL DEFAULT 'always'`);
